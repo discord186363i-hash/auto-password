@@ -19,8 +19,9 @@
 //  1) 허용된 4개 사이트인지 한 번 더 확인합니다. (아니면 아무것도 안 하고 종료)
 //  2) 화면 왼쪽 하단에 🔑 아이콘을 띄웁니다. (Shadow DOM 으로 사이트 디자인과 완전히 분리)
 //     누르면 패널이 열립니다.
-//       [구역 A] 자동 입력 ON/OFF + 이 사이트 전용 비밀번호 저장
-//       [구역 B] 자주 쓰는 비밀번호 목록 (별명 버튼을 누르면 즉시 입력 + 확인 버튼 클릭)
+//       [자동 입력] 이 사이트 전용 비밀번호 목록 + 대표 1개 지정 (자동 실행 ON 이면 대표 항목을 1번만 자동 입력)
+//       [선택 입력] 자주 쓰는 비밀번호 목록 (모든 사이트 공통)
+//       두 목록 모두: 별명 버튼 클릭 = 즉시 입력 + 확인 버튼 클릭, 👁️ 보기 / ✏️ 수정 / 🗑️ 삭제, 접기/펼치기
 //       [하단]  테스트 모드(기본 ON): 초록 테두리만 표시하고 입력/제출은 하지 않음
 //  3) 비밀번호 입력창이 늦게 나타나도 MutationObserver 로 기다렸다가 찾습니다.
 //  ※ 비밀번호는 코드에 적혀 있지 않고, 브라우저 내부 저장소(GM_setValue)에만 저장됩니다.
@@ -65,10 +66,14 @@
   };
 
   // 브라우저 내부 저장소에 쓰는 이름표(키)입니다.
-  const KEY_PASSWORD_PREFIX = 'autofill_password:'; // 사이트별 자동 입력 비밀번호 (뒤에 사이트 주소가 붙음)
+  const KEY_PASSWORD_PREFIX = 'autofill_password:'; // (예전 버전) 사이트별 단일 비밀번호 — 새 목록으로 자동 이전됨
+  const KEY_AUTO_LIST_PREFIX = 'autofill_auto_list:';     // 사이트별 자동 입력 비밀번호 목록 (뒤에 사이트 주소가 붙음)
+  const KEY_AUTO_ACTIVE_PREFIX = 'autofill_auto_active:'; // 사이트별 자동 입력 대표(활성) 항목 번호표
   const KEY_DRY_RUN = 'autofill_dry_run';           // 테스트 모드 ON/OFF (저장된 값이 없으면 ON)
   const KEY_AUTO_ON = 'autofill_auto_on';           // 자동 입력 ON/OFF (저장된 값이 없으면 OFF)
   const KEY_LIST = 'autofill_saved_list';           // 선택 입력용 비밀번호 목록 (별명 + 비밀번호)
+  const KEY_SEC_AUTO = 'autofill_sec_auto';         // [자동 입력] 섹션 열림/닫힘 (저장된 값이 없으면 열림)
+  const KEY_SEC_SEL = 'autofill_sec_sel';           // [선택 입력] 섹션 열림/닫힘 (저장된 값이 없으면 열림)
   const KEY_THEME = 'autofill_theme';               // 패널 색상 테마 ('light' 또는 'dark', 기본 light)
 
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
@@ -106,7 +111,8 @@
   const processed = new WeakSet(); // 이미 "실제 입력"까지 끝낸 입력창 목록
   const highlighted = [];     // 초록 테두리를 표시한 입력창 목록 (테스트 모드를 끌 때 원래대로 돌리기 위함)
   let ui = null;              // 패널 화면 요소 모음 (buildUi 가 채움)
-  const revealed = new Set(); // 👁️ 로 "보기" 상태로 열어 둔 항목 (구역 A 는 'A', 구역 B 는 항목 id). 패널을 닫으면 비워짐
+  const revealed = new Set(); // 👁️ 로 "보기" 상태로 열어 둔 항목의 id. 패널을 닫으면 비워짐
+  let editingId = null;       // ✏️ 로 수정 중인 항목의 id (없으면 null)
 
   // ===== 3. 로그 / 표시 도우미 =====
 
@@ -166,20 +172,87 @@
     return GM_getValue(KEY_AUTO_ON, false) === true;
   }
 
-  // 이 사이트 전용 비밀번호가 저장돼 있는지만 확인합니다. (값 자체는 꺼내 보여 주지 않음)
-  function hasSavedPassword() {
-    return !!GM_getValue(passwordKey(), '');
+  // ── 자동 입력 목록 (사이트별) ──
+
+  // 이 사이트 전용 "자동 입력 목록" 저장 이름표입니다. (예: autofill_auto_list:kio.ac)
+  function autoListKey() {
+    return KEY_AUTO_LIST_PREFIX + location.hostname;
   }
 
-  // 선택 입력용 비밀번호 목록을 꺼냅니다. 형태가 이상하면 빈 목록으로 취급합니다.
-  function getList() {
-    // 저장소에서 꺼냅니다. (없으면 빈 목록)
-    const raw = GM_getValue(KEY_LIST, []);
+  // 이 사이트 전용 "대표(활성) 항목" 저장 이름표입니다.
+  function autoActiveKey() {
+    return KEY_AUTO_ACTIVE_PREFIX + location.hostname;
+  }
+
+  // 저장소에서 꺼낸 목록에서 형태가 올바른 항목(id, 별명, 비밀번호)만 남깁니다.
+  function cleanItems(raw) {
     if (!Array.isArray(raw)) { return []; }
-    // 형태가 올바른 항목만 남깁니다.
     return raw.filter(function (item) {
       return item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.secret === 'string';
     });
+  }
+
+  // 선택 입력용 비밀번호 목록(모든 사이트 공통)을 꺼냅니다. 형태가 이상하면 빈 목록으로 취급합니다.
+  function getList() {
+    return cleanItems(GM_getValue(KEY_LIST, []));
+  }
+
+  // 선택 입력 목록을 저장합니다. (브라우저 내부 저장소에만 저장)
+  function saveList(list) {
+    GM_setValue(KEY_LIST, list);
+  }
+
+  // 자동 입력 목록(이 사이트 전용)을 꺼냅니다.
+  // 예전 버전에서 저장한 "단일 비밀번호"가 있으면 목록의 첫 항목("기본")으로 한 번만 옮겨 담습니다.
+  function getAutoList() {
+    // 이 사이트의 자동 입력 목록을 저장소에서 꺼냅니다. (아직 없으면 null)
+    const raw = GM_getValue(autoListKey(), null);
+    if (Array.isArray(raw)) { return cleanItems(raw); }
+    // 예전 단일 비밀번호가 있는지 확인합니다.
+    const legacy = GM_getValue(passwordKey(), '');
+    if (!legacy) { return []; }
+    // 목록으로 옮기고, 그 항목을 대표로 지정한 뒤, 예전 값은 비웁니다.
+    const migrated = [{ id: 'a-legacy', name: '기본', secret: legacy }];
+    GM_setValue(autoListKey(), migrated);
+    GM_setValue(autoActiveKey(), migrated[0].id);
+    GM_setValue(passwordKey(), '');
+    return migrated;
+  }
+
+  // 자동 입력 목록을 저장합니다.
+  function saveAutoList(list) {
+    GM_setValue(autoListKey(), list);
+  }
+
+  // 대표(활성) 항목을 돌려줍니다. 지정된 항목이 없거나 사라졌으면 목록의 첫 항목, 목록이 비었으면 null.
+  function getActiveItem() {
+    // 목록과, 저장해 둔 대표 번호표를 가져옵니다.
+    const list = getAutoList();
+    const id = GM_getValue(autoActiveKey(), '');
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) { return list[i]; }
+    }
+    return list.length > 0 ? list[0] : null;
+  }
+
+  // 대표(활성) 항목을 바꿉니다.
+  function setActiveId(id) {
+    GM_setValue(autoActiveKey(), id);
+  }
+
+  // "auto"(자동 입력) 또는 "sel"(선택 입력) 목록을 꺼내고 저장하는 함수 한 쌍을 돌려줍니다.
+  function listApi(kind) {
+    return kind === 'auto' ? { get: getAutoList, save: saveAutoList } : { get: getList, save: saveList };
+  }
+
+  // 섹션(접기/펼치기) 열림 상태를 확인합니다. (저장된 값이 없으면 열림)
+  function isSectionOpen(key) {
+    return GM_getValue(key, true) !== false;
+  }
+
+  // 섹션 열림/닫힘 상태를 저장합니다. (다음 접속 때도 유지)
+  function setSectionOpen(key, open) {
+    GM_setValue(key, open);
   }
 
   // ===== 5. 새로고침 반복 입력 방지 =====
@@ -364,16 +437,17 @@
     // ── 일반 모드 ──
     // 자동 입력 스위치가 꺼져 있으면 아무것도 하지 않습니다.
     if (!isAutoOn()) { return; }
-    // 일반 모드: 저장된 비밀번호가 있어야 진행합니다.
-    const savedPw = GM_getValue(passwordKey(), '');
-    if (!savedPw) {
-      log('저장된 비밀번호가 없습니다. 패널의 구역 A 에서 먼저 저장해 주세요.');
-      setStatus('이 사이트 비밀번호가 아직 없어요. 구역 A 에서 저장해 주세요.');
+    // 일반 모드: 대표(활성) 항목 "1개"만 사용합니다. (목록의 다른 비밀번호를 차례로 시도하는 일은 절대 없음)
+    const activeItem = getActiveItem();
+    if (!activeItem) {
+      log('저장된 비밀번호가 없습니다. 패널의 자동 입력 목록에 먼저 추가해 주세요.');
+      setStatus('자동 입력 목록이 비어 있어요. 먼저 추가해 주세요.');
       return;
     }
+    const savedPw = activeItem.secret;
     if (recentlyFilled()) {
       log('방금 같은 주소에서 이미 입력했으므로 반복하지 않습니다.');
-      setStatus('방금 이미 입력했어요. 다시 하려면 구역 B 버튼을 누르세요.');
+      setStatus('방금 이미 입력했어요. 다시 하려면 목록의 항목을 누르세요.');
       return;
     }
     markFilled();             // 새로고침 반복 입력을 막기 위해 먼저 기록
@@ -501,31 +575,63 @@
     });
   }
 
-  // 목록에 새 비밀번호를 추가합니다. (별명이 비어 있으면 "비번N" 으로 자동 이름 붙임)
-  function addListItem(nameText, secret) {
+  // 목록(자동/선택)에 새 비밀번호를 추가합니다. (별명이 비어 있으면 "비번N" 으로 자동 이름 붙임)
+  function addItem(kind, nameText, secret) {
+    const api = listApi(kind);
     // 현재 목록을 가져오고, 입력값이 올바른지 하나씩 검사합니다.
-    const list = getList();
+    const list = api.get();
+    // 비밀번호가 비었거나 너무 길거나, 목록이 가득 찼으면 안내만 하고 추가하지 않습니다.
     if (!secret) { setStatus('비밀번호를 입력해 주세요.'); return false; }
     if (secret.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return false; }
-    if (list.length >= LIST_MAX_ITEMS) { setStatus('목록은 최대 ' + LIST_MAX_ITEMS + '개까지예요.'); return false; }
+    if (list.length >= LIST_MAX_ITEMS) { setStatus('목록은 최대 ' + LIST_MAX_ITEMS + '개예요.'); return false; }
     // 별명 앞뒤 공백을 지우고 길이를 제한합니다. 비어 있으면 "비번1, 비번2..." 로 자동 이름을 붙입니다.
     const name = (nameText || '').trim().slice(0, NAME_MAX_LENGTH) || ('비번' + (list.length + 1));
     // 항목마다 겹치지 않는 번호표(id)를 만듭니다.
     const id = 'i' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-    // 새 항목을 만들어 목록 맨 뒤에 붙이고 저장합니다. (id 는 삭제할 때 구분하는 번호표)
+    // 새 항목을 목록 맨 뒤에 붙이고 저장합니다. (외부로 나가지 않음)
     list.push({ id: id, name: name, secret: secret });
-    // 목록 전체를 브라우저 내부 저장소에 저장합니다. (외부로 나가지 않음)
-    GM_setValue(KEY_LIST, list);
-    setStatus('"' + name + '" 을(를) 목록에 추가했어요.');
+    api.save(list);
+    // 자동 입력 목록의 첫 항목은 자동으로 대표가 됩니다.
+    if (kind === 'auto' && list.length === 1) { setActiveId(id); }
+    setStatus('추가했어요.');
     return true;
   }
 
-  // 목록에서 항목 하나를 삭제합니다.
-  function removeListItem(id) {
+  // 목록에서 항목 하나를 삭제합니다. (대표 항목을 지우면 남은 첫 항목이 대표가 됨)
+  function removeItem(kind, id) {
+    // 어느 목록(자동/선택)인지에 맞는 꺼내기/저장 함수를 가져옵니다.
+    const api = listApi(kind);
     // 지울 항목만 빼고 나머지로 목록을 다시 만듭니다.
-    const list = getList().filter(function (item) { return item.id !== id; });
-    GM_setValue(KEY_LIST, list);
-    setStatus('목록에서 삭제했어요.');
+    const list = api.get().filter(function (item) { return item.id !== id; });
+    // 바뀐 목록을 바로 저장하고, 보기 상태도 정리합니다.
+    api.save(list);
+    revealed.delete(id);
+    // 지운 항목이 대표였다면, 남은 첫 항목을 새 대표로 정합니다. (없으면 빈 값)
+    if (kind === 'auto' && GM_getValue(autoActiveKey(), '') === id) {
+      setActiveId(list.length > 0 ? list[0].id : '');
+    }
+    setStatus('삭제했어요.');
+  }
+
+  // 목록의 항목 하나를 수정합니다. (별명이 비어 있으면 기존 별명 유지, 비밀번호는 비우면 안 됨)
+  function updateItem(kind, id, nameText, secret) {
+    // 수정도 추가와 같은 방식으로 목록 함수를 고릅니다.
+    const api = listApi(kind);
+    // 비밀번호가 비었거나 너무 길면 수정하지 않습니다.
+    if (!secret) { setStatus('비밀번호를 입력해 주세요.'); return false; }
+    if (secret.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return false; }
+    // 고칠 항목을 찾아 값을 바꾸고 바로 저장합니다.
+    const list = api.get();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        list[i].name = (nameText || '').trim().slice(0, NAME_MAX_LENGTH) || list[i].name;
+        list[i].secret = secret;
+        api.save(list);
+        setStatus('수정했어요.');
+        return true;
+      }
+    }
+    return false;
   }
 
   // ===== 10. 패널 화면(UI) =====
@@ -542,8 +648,15 @@
   const FONT_FACE_CSS = '@font-face { font-family: "' + FONT_MAIN + '"; src: ' +
     FONT_ALIASES.map(function (name) { return 'local("' + name + '")'; }).join(', ') + '; }';
 
+  // 섹션(자동 입력 / 선택 입력)별 저장 이름표와 화면에 보일 제목입니다.
+  const SECTIONS = {
+    auto: { key: KEY_SEC_AUTO, title: '자동 입력' },
+    sel: { key: KEY_SEC_SEL, title: '선택 입력' }
+  };
+
   // 패널 안에서 쓰는 CSS 입니다. Shadow DOM 안에만 적용되므로 사이트 디자인과 섞이지 않습니다.
   // 색상은 모두 CSS 변수(--bg, --text ...)로 되어 있어서 라이트/다크 테마를 바꾸면 한 번에 바뀝니다.
+  // 손글씨 폰트는 작으면 읽기 어려워서 글씨를 크게(최소 15px) 잡았습니다.
   const PANEL_CSS = [
     // 폰트 선언을 Shadow DOM 안에도 넣습니다. (일부 브라우저는 안쪽 선언이 빠지는 문제가 있어 문서 쪽에도 따로 넣음)
     FONT_FACE_CSS,
@@ -556,44 +669,49 @@
     // 다크 테마 색상표
     '.wrap[data-theme="dark"] { --bg: #1d1f24; --text: #f2f3f5; --muted: #aab1bd; --card-bg: #2a2d35; --border: #4a4f5c; --accent: #8ab4ff; --accent-bg: #2b3a5c; --btn-bg: #343843; --btn-hover: #444a59; --input-bg: #14161a; --shadow: rgba(0,0,0,.7); }',
     // 평소에는 작고 살짝 투명, 마우스를 올리거나 열려 있으면 선명하게
-    '.fab { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 18px; line-height: 1; padding: 0; cursor: pointer; opacity: .45; transition: opacity .15s; box-shadow: 0 2px 8px var(--shadow); }',
+    '.fab { width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 19px; line-height: 1; padding: 0; cursor: pointer; opacity: .45; transition: opacity .15s; box-shadow: 0 2px 8px var(--shadow); }',
     '.fab:hover, .fab:focus-visible, .wrap.open .fab { opacity: 1; }',
-    // 패널(설정 창): 평소에는 숨겨 두고, 열렸을 때만 아이콘 바로 위에 "오른쪽 정렬"로 펼칩니다. (오른쪽 밖으로 잘리지 않게 최대 너비 제한)
-    '.panel { display: none; position: absolute; right: 0; bottom: 46px; width: 300px; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px); overflow: auto; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px var(--shadow); padding: 10px 12px; font-size: 14px; line-height: 1.4; }',
+    // 패널(설정 창): 평소에는 숨겨 두고, 열렸을 때만 아이콘 바로 위에 "오른쪽 정렬"로 펼칩니다.
+    // 화면 안에 들어오도록 최대 너비/높이를 제한하고, 넘치면 안에서 세로 스크롤이 생깁니다.
+    '.panel { display: none; position: absolute; right: 0; bottom: 48px; width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px); overflow-y: auto; overflow-x: hidden; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 24px var(--shadow); padding: 12px; font-size: 15px; line-height: 1.35; }',
     '.wrap.open .panel { display: block; }',
     // 제목줄(제목 + 테마 전환 + 닫기) 모양
-    '.head { display: flex; align-items: center; gap: 6px; font-weight: 700; margin-bottom: 6px; }',
+    '.head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 18px; margin-bottom: 8px; }',
     '.head .title { flex: 1; }',
-    '.close, .theme { border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); font-size: 12px; cursor: pointer; padding: 3px 7px; border-radius: 6px; }',
+    '.close, .theme { border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); font-size: 15px; cursor: pointer; padding: 5px 10px; border-radius: 8px; }',
     '.close:hover, .theme:hover { background: var(--btn-hover); }',
-    // 안내 문구가 나오는 줄
-    '.status { min-height: 20px; margin: 0 0 8px; padding: 4px 6px; background: var(--card-bg); border-radius: 6px; color: var(--text); font-size: 12px; }',
-    // 구역(A, B, 하단)을 나누는 가는 선과 제목
+    // 안내 문구 줄 (내용이 없으면 자동으로 사라짐)
+    '.status { margin: 0 0 8px; padding: 6px 8px; background: var(--card-bg); border-radius: 8px; color: var(--text); font-size: 15px; }',
+    '.status:empty { display: none; }',
+    // 구역(자동 입력, 선택 입력, 하단)을 나누는 가는 선
     '.sec { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }',
-    '.sec h4 { margin: 0 0 6px; font-size: 14px; }',
+    // 구역 제목 = 접기/펼치기 버튼 (크고 굵게)
+    '.sec-toggle { width: 100%; text-align: left; padding: 6px 4px; border: 0; background: transparent; color: var(--text); font-size: 19px; font-weight: 700; cursor: pointer; }',
+    '.sec-toggle:hover { color: var(--accent); }',
+    '.sec-body.closed { display: none; }',
     // 한 줄에 입력칸과 버튼을 나란히 놓는 규칙
-    '.row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }',
-    '.hint { font-size: 12px; color: var(--muted); margin: 2px 0; }',
+    '.row { display: flex; gap: 6px; align-items: center; margin: 5px 0; }',
     // 입력칸 모양
-    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; background: var(--input-bg); color: var(--text); }',
-    // 저장/삭제/추가 같은 작은 버튼, 눈(👁️) 버튼 모양
-    'button.btn, button.eye { padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--btn-bg); color: var(--text); font-size: 13px; cursor: pointer; }',
-    'button.btn:hover, button.eye:hover { background: var(--btn-hover); }',
+    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; background: var(--input-bg); color: var(--text); }',
+    // 추가/저장/취소 같은 보조 버튼, 아이콘(👁️ ✏️ 🗑️) 버튼 모양
+    'button.btn, button.icon { padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--btn-bg); color: var(--text); font-size: 15px; cursor: pointer; white-space: nowrap; }',
+    'button.icon { padding: 8px 9px; font-size: 16px; }',
+    'button.btn:hover, button.icon:hover { background: var(--btn-hover); }',
     // 클립보드 바로 입력 버튼: 눈에 잘 띄는 큰 버튼
-    'button.clip { width: 100%; padding: 8px 10px; margin: 0 0 4px; border: 2px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer; }',
+    'button.clip { width: 100%; padding: 12px 12px; margin: 0 0 4px; border: 2px solid var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--text); font-size: 17px; font-weight: 700; cursor: pointer; }',
     'button.clip:hover { background: var(--card-bg); }',
     // 목록의 별명 버튼(누르면 바로 입력): 긴 별명은 ... 으로 줄임
-    'button.pick { flex: 1; min-width: 0; text-align: left; padding: 6px 9px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent-bg); color: var(--text); font-size: 14px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    'button.pick { flex: 1; min-width: 0; text-align: left; padding: 11px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: 17px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
     'button.pick:hover { background: var(--card-bg); }',
-    // 비밀번호 확인 줄(●●●●●● 또는 실제 글자)
-    '.secret-line { margin: 0 0 6px 4px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }',
+    // 대표(자동 입력에 쓸 항목) 선택 라디오 버튼
+    'input.radio { width: 22px; height: 22px; margin: 0; cursor: pointer; accent-color: var(--accent); font-size: 15px; }',
+    // 비밀번호 확인 줄(👁️ 를 눌렀을 때만 나타남)
+    '.secret-line { margin: 0 0 6px 4px; font-family: ui-monospace, Consolas, monospace; font-size: 15px; color: var(--muted); word-break: break-all; }',
     // 목록이 비었을 때 문구 / 스위치 줄 모양
-    '.empty { color: var(--muted); font-size: 12px; }',
-    'label.sw { display: flex; gap: 6px; align-items: center; cursor: pointer; }'
+    '.empty { color: var(--muted); font-size: 15px; padding: 4px; }',
+    'label.sw { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: 15px; padding: 3px 0; }',
+    'label.sw input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); font-size: 15px; }'
   ].join('\n');
-
-  // 비밀번호를 가릴 때 보여 주는 글자입니다. (실제 길이는 알려 주지 않도록 항상 6개)
-  const MASK_TEXT = '••••••';
 
   // 문서(웹페이지) 쪽에도 폰트 선언을 한 번 넣습니다. (Shadow DOM 안의 @font-face 가 무시되는 브라우저 버그 대비)
   // 사이트 글자 모양에는 영향이 없고, 우리 폰트 이름을 "선언"만 합니다.
@@ -624,15 +742,17 @@
     return input;
   }
 
-  // 눈(👁️) 모양 "보기/숨기기" 버튼을 만듭니다. 누르면 비밀번호 줄만 바뀌고 입력/제출은 절대 실행되지 않습니다.
-  function makeEyeButton(extraClass) {
-    const eye = makeEl('button', 'eye ' + extraClass, '👁️');
-    eye.type = 'button';
-    eye.title = '비밀번호 보기/숨기기';
-    eye.setAttribute('aria-label', '비밀번호 보기/숨기기');
+  // 작은 아이콘 버튼(👁️ ✏️ 🗑️)을 만듭니다.
+  // 누를 때 이벤트가 위로 번지지 않게(stopPropagation) 해서, 비밀번호가 의도치 않게 입력되는 일이 없습니다.
+  function makeIconButton(symbol, extraClass, label, onClick) {
+    const btn = makeEl('button', 'icon ' + extraClass, symbol);
+    btn.type = 'button';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
     // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
-    eye.addEventListener('mousedown', function (e) { e.preventDefault(); });
-    return eye;
+    btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    btn.addEventListener('click', function (e) { e.stopPropagation(); onClick(); });
+    return btn;
   }
 
   // 현재 테마(light/dark)를 돌려줍니다. 저장된 값이 없으면 라이트입니다.
@@ -656,13 +776,32 @@
     applyTheme(next);
   }
 
-  // 패널을 닫습니다. 닫을 때 "보기" 로 열어 둔 비밀번호는 모두 다시 가립니다.
+  // 화면의 두 섹션(자동 입력/선택 입력)을 저장된 열림 상태에 맞게 접거나 펼칩니다.
+  function renderSections() {
+    Object.keys(SECTIONS).forEach(function (kind) {
+      const open = isSectionOpen(SECTIONS[kind].key);
+      const sec = ui.sections[kind];
+      // 제목 글자 뒤에 ▼(열림) / ▶(닫힘) 표시를 붙입니다.
+      sec.toggle.textContent = SECTIONS[kind].title + (open ? ' ▼' : ' ▶');
+      sec.toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      sec.body.classList.toggle('closed', !open);
+    });
+  }
+
+  // 두 목록(자동 입력/선택 입력)을 모두 다시 그립니다.
+  function renderAll() {
+    renderItems('auto');
+    renderItems('sel');
+    renderSections();
+  }
+
+  // 패널을 닫습니다. 닫을 때 "보기" 로 열어 둔 비밀번호는 다시 가리고, 수정 중이던 항목도 닫습니다.
   function closePanel() {
     ui.wrap.classList.remove('open');
     // 확인용으로 펼쳐 둔 비밀번호를 모두 다시 가립니다. (화면 노출 최소화)
     revealed.clear();
-    renderSavedState();
-    renderList();
+    editingId = null;
+    renderAll();
   }
 
   // 패널을 열거나 닫습니다. (🔑 아이콘, 템퍼몽키 메뉴가 함께 사용)
@@ -670,68 +809,171 @@
     if (ui.wrap.classList.contains('open')) { closePanel(); } else { ui.wrap.classList.add('open'); }
   }
 
-  // 목록 영역을 현재 저장된 내용으로 다시 그립니다.
-  // 항목마다 [별명 버튼][👁️][삭제] + 비밀번호 줄(평소 ••••••, 👁️ 를 누르면 실제 글자) 을 보여 줍니다.
-  function renderList() {
+  // 목록 하나(kind = 'auto' 또는 'sel')를 현재 저장된 내용으로 다시 그립니다.
+  function renderItems(kind) {
+    const box = ui.sections[kind].list;
     // 먼저 기존 내용을 모두 비웁니다.
-    ui.list.textContent = '';
-    const list = getList();
+    box.textContent = '';
+    const list = listApi(kind).get();
     if (list.length === 0) {
-      ui.list.appendChild(makeEl('div', 'empty', '등록된 비밀번호가 없어요.'));
+      box.appendChild(makeEl('div', 'empty', '비어 있어요'));
       return;
     }
-    // 저장된 항목마다 한 묶음을 만듭니다.
+    // 자동 입력 목록에서는 대표 항목에 라디오 표시를 합니다.
+    // (선택 입력 목록에는 대표 개념이 없으므로 null)
+    const active = kind === 'auto' ? getActiveItem() : null;
+    // 항목마다 한 줄(또는 수정 중이면 수정 칸)을 만듭니다.
     list.forEach(function (item) {
-      const row = makeEl('div', 'row');
-      const pick = makeEl('button', 'pick', item.name);
-      pick.type = 'button';
-      pick.title = '클릭하면 지금 열린 비밀번호 창에 바로 입력하고 확인까지 눌러요';
-      // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
-      pick.addEventListener('mousedown', function (e) { e.preventDefault(); });
-      // 별명 버튼을 누르면: 이 항목의 비밀번호를 즉시 입력 + 확인 버튼 클릭
-      pick.addEventListener('click', function () { applySelected(item.secret, item.name); });
-      // 눈 버튼: 이벤트가 다른 버튼으로 번지지 않게(stopPropagation) 하고, 이 항목의 비밀번호 줄만 바꿉니다.
-      const eye = makeEyeButton('b-eye');
-      eye.addEventListener('click', function (e) {
-        e.stopPropagation();
-        if (revealed.has(item.id)) { revealed.delete(item.id); } else { revealed.add(item.id); }
-        renderList();
-      });
-      // 삭제 버튼: 입력이 실행되지 않도록 이벤트 전달을 막습니다.
-      const del = makeEl('button', 'btn del', '삭제');
-      del.type = 'button';
-      del.addEventListener('click', function (e) { e.stopPropagation(); removeListItem(item.id); renderList(); });
-      row.appendChild(pick);
-      row.appendChild(eye);
-      row.appendChild(del);
-      ui.list.appendChild(row);
-      // 비밀번호 줄: 기본은 가림, 👁️ 로 연 항목만 실제 글자 표시
-      ui.list.appendChild(makeEl('div', 'secret-line', revealed.has(item.id) ? item.secret : MASK_TEXT));
+      // 수정 중인 항목은 수정 칸으로, 나머지는 평소 모양으로 그립니다.
+      if (editingId === item.id) {
+        box.appendChild(buildEditRow(kind, item));
+      } else {
+        box.appendChild(buildItemRow(kind, item, active ? active.id : ''));
+      }
     });
   }
 
-  // 구역 A 의 "저장됨/없음" 표시와 비밀번호 줄(••••••/실제 글자)을 현재 상태로 갱신합니다.
-  function renderSavedState() {
-    // 저장된 값을 꺼냅니다. (화면에는 가려서만 보여 줌)
-    const saved = GM_getValue(passwordKey(), '');
-    ui.savedState.textContent = saved
-      ? '✓ ' + location.hostname + ' 비밀번호가 저장돼 있어요.'
-      : location.hostname + ' 비밀번호가 아직 없어요.';
-    // 저장돼 있지 않으면 빈 칸, 있으면 가림(••••••) 또는 👁️ 로 연 경우에만 실제 글자
-    ui.aSecret.textContent = !saved ? '' : (revealed.has('A') ? saved : MASK_TEXT);
+  // 항목 한 줄을 만듭니다: [대표 선택(자동 입력만)] [별명 버튼] [👁️] [✏️] [🗑️] (+ 보기 상태면 비밀번호 줄)
+  function buildItemRow(kind, item, activeId) {
+    // group: 항목 한 줄 + (보기 상태일 때) 비밀번호 줄을 담는 상자
+    const group = makeEl('div', 'item');
+    const row = makeEl('div', 'row');
+    // 자동 입력 목록: 대표 항목 1개를 고르는 라디오 버튼
+    if (kind === 'auto') {
+      // 라디오 버튼: 같은 name 을 가진 것들 중 하나만 선택됩니다.
+      const radio = makeEl('input', 'radio');
+      radio.type = 'radio';
+      radio.name = 'autofill-active';
+      radio.checked = item.id === activeId;
+      radio.title = '자동 입력에 사용할 대표 항목';
+      radio.setAttribute('aria-label', '대표 항목으로 지정');
+      // 라디오를 눌러도 입력이 실행되지 않도록 이벤트 전달을 막고, 대표만 바꿉니다.
+      radio.addEventListener('click', function (e) { e.stopPropagation(); });
+      radio.addEventListener('change', function (e) { e.stopPropagation(); setActiveId(item.id); renderItems('auto'); });
+      row.appendChild(radio);
+    }
+    // 별명 버튼: 누르면 이 항목의 비밀번호를 즉시 입력 + 확인 버튼 클릭
+    // (글자는 별명만 보여 주고, 실제 비밀번호는 화면에 쓰지 않습니다)
+    const pick = makeEl('button', 'pick', item.name);
+    pick.type = 'button';
+    pick.title = item.name;
+    // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
+    pick.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    pick.addEventListener('click', function () { applySelected(item.secret, item.name); });
+    row.appendChild(pick);
+    // 👁️ 보기/숨기기, ✏️ 수정, 🗑️ 삭제: 모두 입력을 실행하지 않습니다.
+    row.appendChild(makeIconButton('👁️', 'eye', '비밀번호 보기/숨기기', function () {
+      if (revealed.has(item.id)) { revealed.delete(item.id); } else { revealed.add(item.id); }
+      renderItems(kind);
+    }));
+    row.appendChild(makeIconButton('✏️', 'edit', '수정', function () {
+      editingId = item.id;
+      renderAll();
+    }));
+    row.appendChild(makeIconButton('🗑️', 'del', '삭제', function () {
+      removeItem(kind, item.id);
+      renderItems(kind);
+    }));
+    // 완성한 한 줄을 상자에 넣습니다.
+    group.appendChild(row);
+    // 비밀번호 줄: 👁️ 로 연 항목만 실제 글자를 보여 줍니다. (평소에는 숨김)
+    if (revealed.has(item.id)) { group.appendChild(makeEl('div', 'secret-line', item.secret)); }
+    return group;
   }
 
-  // 구역 A 의 "▶ 저장된 비밀번호로 입력" 버튼: 이 사이트에 저장한 비밀번호를 즉시 입력하고 확인까지 누릅니다.
-  function runSavedPassword() {
-    // 이 사이트에 저장된 비밀번호를 꺼냅니다.
-    const savedPw = GM_getValue(passwordKey(), '');
-    // 저장된 게 없으면 안내만 합니다.
-    if (!savedPw) {
-      setStatus('이 사이트 비밀번호가 아직 없어요. 먼저 저장해 주세요.');
-      return;
+  // 수정 중인 항목의 한 줄을 만듭니다: [별명 칸] [비밀번호 칸(가림)] [저장] [취소]
+  function buildEditRow(kind, item) {
+    // 수정 칸 한 줄: 별명 → 비밀번호(가림) → 저장 → 취소 순서
+    const row = makeEl('div', 'row edit-row');
+    // 수정 칸에 들어갈 입력칸과 버튼들을 만듭니다.
+    const nameInput = makeInput('text', '별명', 'e-name');
+    nameInput.value = item.name;   // 현재 별명을 미리 채워 둡니다. (지우지 않고 고칠 수 있게)
+    nameInput.maxLength = NAME_MAX_LENGTH;
+    const secretInput = makeInput('password', '비밀번호', 'e-secret');
+    secretInput.value = item.secret; // 현재 비밀번호도 미리 채워 둡니다. (가려서 표시)
+    const saveBtn = makeEl('button', 'btn e-save', '저장');
+    saveBtn.type = 'button';
+    const cancelBtn = makeEl('button', 'btn e-cancel', '취소');
+    cancelBtn.type = 'button';
+    // [저장]: 바로 저장소에 반영하고 수정 상태를 끝냅니다. (비밀번호가 비어 있으면 수정 상태 유지)
+    saveBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (updateItem(kind, item.id, nameInput.value, secretInput.value)) {
+        editingId = null;
+        renderAll();
+      }
+    });
+    // [취소]: 아무것도 바꾸지 않고 수정 상태를 끝냅니다.
+    cancelBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      editingId = null;
+      renderAll();
+    });
+    // 왼쪽부터 순서대로 줄에 붙입니다.
+    row.appendChild(nameInput);
+    row.appendChild(secretInput);
+    row.appendChild(saveBtn);
+    row.appendChild(cancelBtn);
+    return row;
+  }
+
+  // 섹션(접기/펼치기 제목 + 본문) 하나를 만듭니다. 본문에는 목록과 "추가" 입력 줄이 들어갑니다.
+  function buildSection(kind) {
+    // 섹션 바깥 상자 (자동 입력 / 선택 입력 공통 구조)
+    const sec = makeEl('div', 'sec sec-' + kind);
+    // 제목 버튼: 누르면 본문을 접거나 펼치고, 상태를 저장합니다.
+    const toggle = makeEl('button', 'sec-toggle toggle-' + kind);
+    toggle.type = 'button';
+    // 본문: 접으면 통째로 숨겨지는 영역
+    const body = makeEl('div', 'sec-body body-' + kind);
+    toggle.addEventListener('click', function () {
+      setSectionOpen(SECTIONS[kind].key, !isSectionOpen(SECTIONS[kind].key));
+      renderSections();
+    });
+    // 자동 입력 섹션 맨 위에는 "자동 실행" ON/OFF 스위치를 둡니다.
+    let autoCheck = null;
+    if (kind === 'auto') {
+      const label = makeEl('label', 'sw');
+      autoCheck = makeEl('input', 'a-auto');
+      autoCheck.type = 'checkbox';
+      autoCheck.checked = isAutoOn();   // 저장된 상태를 스위치에 반영
+      label.appendChild(autoCheck);
+      label.appendChild(makeEl('span', '', '자동 실행 ON/OFF'));
+      body.appendChild(label);
+      autoCheck.addEventListener('change', function () { setAutoOn(autoCheck.checked); });
     }
-    // 선택 입력과 똑같은 방식으로 즉시 입력 + 확인 버튼 클릭 (테스트 모드면 초록 테두리만)
-    applySelected(savedPw, '이 사이트 비밀번호');
+    // 목록이 그려질 자리
+    const list = makeEl('div', 'list list-' + kind);
+    body.appendChild(list);
+    // 추가 입력 줄: [별명] [비밀번호(가림)] [추가]
+    // 추가 줄에 들어갈 입력칸과 버튼을 만듭니다.
+    const addRow = makeEl('div', 'row');
+    const nameInput = makeInput('text', '별명', kind + '-name');
+    nameInput.maxLength = NAME_MAX_LENGTH;
+    const secretInput = makeInput('password', '비밀번호', kind + '-secret');
+    const addBtn = makeEl('button', 'btn add ' + kind + '-add', '추가');
+    addBtn.type = 'button';
+    // 왼쪽부터 별명 → 비밀번호 → 추가 버튼 순서로 줄에 붙입니다.
+    addRow.appendChild(nameInput);
+    addRow.appendChild(secretInput);
+    addRow.appendChild(addBtn);
+    body.appendChild(addRow);
+    // [추가]: 목록에 새 항목을 넣고, 입력칸을 비웁니다.
+    addBtn.addEventListener('click', function () {
+      if (addItem(kind, nameInput.value, secretInput.value)) {
+        nameInput.value = '';
+        secretInput.value = '';
+        renderItems(kind);
+      }
+    });
+    // 입력칸에서 Enter 를 눌러도 추가됩니다.
+    [nameInput, secretInput].forEach(function (input) {
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { addBtn.click(); } });
+    });
+    // 제목 버튼 아래에 본문을 붙여 섹션을 완성합니다.
+    sec.appendChild(toggle);
+    sec.appendChild(body);
+    return { sec: sec, toggle: toggle, body: body, list: list, autoCheck: autoCheck };
   }
 
   // 패널 전체(🔑 아이콘 + 설정 창)를 만들어 화면에 붙입니다.
@@ -773,87 +1015,32 @@
 
     // 맨 위 제목줄: 제목 + 테마 전환(☀️/🌙) + 닫기(X)
     const head = makeEl('div', 'head');
-    head.appendChild(makeEl('span', 'title', '🔑 자동 비밀번호 입력'));
+    head.appendChild(makeEl('span', 'title', '🔑 비밀번호'));
     const themeBtn = makeEl('button', 'theme');
     themeBtn.type = 'button';
     head.appendChild(themeBtn);
-    // 오른쪽 위 닫기(X) 버튼
     const closeBtn = makeEl('button', 'close', '✕');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', '닫기');
     head.appendChild(closeBtn);
-    // 안내 문구 줄 (화면 읽기 프로그램도 읽을 수 있게 role=status)
-    // (상태 줄은 "저장했어요" 같은 안내를 보여 주는 곳이며 비밀번호는 절대 나오지 않습니다)
+    // 짧은 안내 문구 줄 (내용이 없으면 보이지 않음, 비밀번호는 절대 나오지 않음)
     const status = makeEl('div', 'status');
     status.setAttribute('role', 'status');
     // 눈에 잘 띄는 클립보드 바로 입력 버튼 (사용자가 직접 누를 때만 클립보드를 읽습니다)
     const clipBtn = makeEl('button', 'clip', '📋 클립보드 바로 입력');
     clipBtn.type = 'button';
-    clipBtn.title = '복사해 둔 비밀번호를 바로 입력하고 확인까지 눌러요';
     clipBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
     panel.appendChild(head);
     panel.appendChild(status);
     panel.appendChild(clipBtn);
 
-    // 아래 코드는 구역 A(자동 입력) 화면을 순서대로 만듭니다: 스위치 → 안내문 → 비밀번호 칸 + 저장/삭제 → 바로 입력 버튼 + 👁️ → 저장 상태
-    const secA = makeEl('div', 'sec');
-    secA.appendChild(makeEl('h4', '', 'A. 자동 입력 (' + location.hostname + ' 전용)'));
-    const autoLabel = makeEl('label', 'sw');
-    const autoCheck = makeEl('input', 'a-auto');
-    autoCheck.type = 'checkbox';
-    autoCheck.checked = isAutoOn();   // 저장된 상태를 스위치에 반영
-    autoLabel.appendChild(autoCheck);
-    autoLabel.appendChild(makeEl('span', '', '자동 입력 ON/OFF'));
-    secA.appendChild(autoLabel);
-    secA.appendChild(makeEl('div', 'hint', 'ON 이면 비밀번호 창이 뜰 때 자동으로 입력하고 확인 버튼까지 눌러요.'));
-    const rowA = makeEl('div', 'row');
-    // 비밀번호 칸은 type=password 라서 입력하는 글자가 ●●● 로 가려집니다.
-    const pwInput = makeInput('password', '이 사이트 비밀번호', 'a-pw');
-    const saveBtn = makeEl('button', 'btn a-save', '저장');
-    saveBtn.type = 'button';
-    const clearBtn = makeEl('button', 'btn a-clear', '삭제');
-    clearBtn.type = 'button';
-    rowA.appendChild(pwInput);
-    rowA.appendChild(saveBtn);
-    rowA.appendChild(clearBtn);
-    secA.appendChild(rowA);
-    // 저장된 비밀번호를 "클릭만으로" 바로 입력하는 버튼과, 비밀번호 보기/숨기기(👁️) 버튼
-    const rowRun = makeEl('div', 'row');
-    const runBtn = makeEl('button', 'pick a-run', '▶ 저장된 비밀번호로 입력');
-    runBtn.type = 'button';
-    runBtn.title = '클릭하면 지금 열린 비밀번호 창에 바로 입력하고 확인까지 눌러요';
-    runBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
-    const aEye = makeEyeButton('a-eye');
-    rowRun.appendChild(runBtn);
-    rowRun.appendChild(aEye);
-    secA.appendChild(rowRun);
-    const aSecret = makeEl('div', 'secret-line a-secret');
-    secA.appendChild(aSecret);
-    const savedState = makeEl('div', 'hint');
-    secA.appendChild(savedState);
-    panel.appendChild(secA);
-
-    // 아래 코드는 구역 B(선택 입력) 화면을 만듭니다: 버튼 목록 → 별명 칸 → 비밀번호 칸 + 추가
-    const secB = makeEl('div', 'sec');
-    secB.appendChild(makeEl('h4', '', 'B. 선택 입력 (누르면 바로 입력)'));
-    const listBox = makeEl('div', 'blist');
-    secB.appendChild(listBox);
-    const rowB1 = makeEl('div', 'row');
-    // 별명은 눈에 보여도 되는 이름표입니다. (버튼에 표시되는 글자)
-    const nameInput = makeInput('text', '별명 (예: 기본비번1)', 'b-name');
-    nameInput.maxLength = NAME_MAX_LENGTH;
-    rowB1.appendChild(nameInput);
-    const rowB2 = makeEl('div', 'row');
-    // 목록에 넣을 비밀번호 칸 (역시 가려서 표시)
-    const secretInput = makeInput('password', '비밀번호', 'b-secret');
-    const addBtn = makeEl('button', 'btn b-add', '추가');
-    addBtn.type = 'button';
-    rowB2.appendChild(secretInput);
-    rowB2.appendChild(addBtn);
-    secB.appendChild(rowB1);
-    secB.appendChild(rowB2);
-    secB.appendChild(makeEl('div', 'hint', '버튼에는 별명만 보여요. 👁️ 를 누르면 저장된 비밀번호를 확인할 수 있어요.'));
-    panel.appendChild(secB);
+    // 아래 두 섹션이 패널의 핵심 내용입니다. (둘 다 접기/펼치기 가능)
+    // 두 섹션(자동 입력, 선택 입력)을 만들어 붙입니다.
+    // auto: 이 사이트 전용 자동 입력 목록 / sel: 모든 사이트 공통 선택 입력 목록
+    const auto = buildSection('auto');
+    const sel = buildSection('sel');
+    panel.appendChild(auto.sec);
+    panel.appendChild(sel.sec);
 
     // 맨 아래: 테스트 모드 스위치 (켜져 있으면 초록 테두리만 표시)
     const secC = makeEl('div', 'sec');
@@ -862,12 +1049,12 @@
     dryCheck.type = 'checkbox';
     dryCheck.checked = isDryRun();    // 저장된 상태(기본 ON)를 스위치에 반영
     dryLabel.appendChild(dryCheck);
-    dryLabel.appendChild(makeEl('span', '', '테스트 모드 (초록 테두리만, 입력·제출 안 함)'));
+    dryLabel.appendChild(makeEl('span', '', '테스트 모드 (초록 테두리만)'));
     secC.appendChild(dryLabel);
     panel.appendChild(secC);
 
     // 나중에 다른 함수들이 화면을 바꿀 수 있도록 자주 쓰는 요소를 기억해 둡니다.
-    ui = { host: host, wrap: wrap, status: status, savedState: savedState, aSecret: aSecret, list: listBox, dryCheck: dryCheck, autoCheck: autoCheck, themeBtn: themeBtn };
+    ui = { host: host, wrap: wrap, status: status, dryCheck: dryCheck, autoCheck: auto.autoCheck, themeBtn: themeBtn, sections: { auto: auto, sel: sel } };
 
     // ── 버튼 동작 연결 ──
     // 🔑 아이콘을 누르면 패널이 열리고, 다시 누르면 접힙니다.
@@ -878,52 +1065,12 @@
     themeBtn.addEventListener('click', toggleTheme);
     // 클립보드 바로 입력: 반드시 이 버튼을 눌렀을 때만 클립보드를 읽습니다.
     clipBtn.addEventListener('click', pasteFromClipboard);
-    // 자동 입력 스위치
-    autoCheck.addEventListener('change', function () { setAutoOn(autoCheck.checked); });
-    // [저장]: 이 사이트 전용 비밀번호를 브라우저 내부 저장소에 저장하고 입력칸을 비웁니다.
-    saveBtn.addEventListener('click', function () {
-      // 입력칸에 친 값을 꺼냅니다. (이 값은 저장 후 바로 지우고, 화면/로그에는 절대 남기지 않습니다)
-      const entered = pwInput.value;
-      if (!entered) { setStatus('저장할 비밀번호를 입력해 주세요.'); return; }
-      if (entered.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return; }
-      // 브라우저 내부 저장소에 저장하고, 입력칸은 바로 비웁니다.
-      GM_setValue(passwordKey(), entered);
-      pwInput.value = '';
-      renderSavedState();
-      setStatus(location.hostname + ' 비밀번호를 저장했어요.');
-      // 저장 직후 설정을 다시 적용합니다. (자동 입력이 ON 이면 바로 동작)
-      restartWatch();
-    });
-    // [삭제]: 이 사이트 전용 비밀번호를 지웁니다.
-    clearBtn.addEventListener('click', function () {
-      GM_setValue(passwordKey(), '');
-      revealed.delete('A');
-      renderSavedState();
-      setStatus(location.hostname + ' 비밀번호를 삭제했어요.');
-    });
-    // [▶ 저장된 비밀번호로 입력]: 클릭만으로 즉시 입력 + 확인 버튼 클릭
-    runBtn.addEventListener('click', runSavedPassword);
-    // 👁️: 저장된 자동 입력 비밀번호 보기/숨기기 (입력/제출은 실행하지 않음)
-    aEye.addEventListener('click', function (e) {
-      e.stopPropagation();
-      if (revealed.has('A')) { revealed.delete('A'); } else { revealed.add('A'); }
-      renderSavedState();
-    });
-    // [추가]: 선택 입력 목록에 새 항목을 넣습니다.
-    addBtn.addEventListener('click', function () {
-      if (addListItem(nameInput.value, secretInput.value)) {
-        nameInput.value = '';
-        secretInput.value = '';
-        renderList();
-      }
-    });
     // 테스트 모드 스위치를 바꾸면 즉시 적용됩니다. (새로고침 필요 없음)
     dryCheck.addEventListener('change', function () { setDryRun(dryCheck.checked); });
 
     // 처음 화면 내용을 채우고, 마지막에 실제 페이지에 붙입니다.
     applyTheme(getTheme());
-    renderSavedState();
-    renderList();
+    renderAll();
     injectDocumentFont();
     document.documentElement.appendChild(host);
   }

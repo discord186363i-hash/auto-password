@@ -147,6 +147,20 @@ function runAudit(src, filePath, opts) {
   add('클립보드 쓰기 기능 0건', !/clipboard\.(writeText|write)\b/.test(body), '', '클립보드에 무언가를 써 넣는 기능이 없는지 확인');
   add('테마 설정을 GM_setValue 로 저장', /GM_setValue\(KEY_THEME,/.test(body), '', '선택한 라이트/다크 설정이 저장되는지 확인');
 
+  // 7-6) 가독성: 패널 CSS 글씨 크기 (모든 글씨 15px 이상, 제목 18~19px, 주요 버튼 16~17px)
+  const cssLines = body.split('\n').filter(function (l) { return /font-size:\s*\d+px/.test(l); });
+  const sizes = [];
+  cssLines.forEach(function (l) { (l.match(/font-size:\s*(\d+)px/g) || []).forEach(function (m) { sizes.push(Number(m.match(/\d+/)[0])); }); });
+  const small = sizes.filter(function (n) { return n < 15; });
+  add('모든 글씨 크기 15px 이상 (작은 글씨 0건)', sizes.length > 0 && small.length === 0, sizes.length + '곳 점검, 작은 글씨 ' + small.length + '곳', '손글씨 폰트가 작아서 읽기 어려워지지 않는지 확인');
+  const sizeOf = function (re) { const l = cssLines.filter(function (x) { return re.test(x); })[0] || ''; const m = l.match(/font-size:\s*(\d+)px/); return m ? Number(m[1]) : 0; };
+  add('섹션 제목 18~19px, 주요 버튼 16~17px', sizeOf(/\.sec-toggle \{/) >= 18 && sizeOf(/\.sec-toggle \{/) <= 19 && sizeOf(/button\.pick \{/) >= 16 && sizeOf(/button\.pick \{/) <= 17 && sizeOf(/button\.clip \{/) >= 16 && sizeOf(/button\.clip \{/) <= 17, '', '제목과 주요 버튼 글씨 크기가 요청 범위인지 확인');
+
+  // 7-7) 동작 안전: 아이콘 버튼은 이벤트 번짐 방지, 섹션 상태 저장, 자동 입력은 대표 1개만
+  add('아이콘/수정 버튼 이벤트 번짐 방지(stopPropagation)', (body.match(/stopPropagation\(\)/g) || []).length >= 6, (body.match(/stopPropagation\(\)/g) || []).length + '곳', '👁️ ✏️ 🗑️ 대표 선택을 눌러도 비밀번호가 입력되지 않는지 확인');
+  add('섹션 접기/펼치기 상태를 GM_setValue 로 저장', /function setSectionOpen\(key, open\)\s*\{\s*GM_setValue\(key, open\);/.test(body), '', '접고 펼친 상태가 다음 접속 때도 유지되는지 확인');
+  add('자동 입력은 대표 항목 1개만 사용 (목록 순회 입력 없음)', /const activeItem = getActiveItem\(\);/.test(body) && !/getAutoList\(\)\.(forEach|map|some|every)/.test(body) && (body.match(/(?<!function )fillInput\(/g) || []).length === 2, '', '여러 비밀번호를 차례로 시도(무차별 대입)하지 않는지 확인');
+
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
   const missing = [];

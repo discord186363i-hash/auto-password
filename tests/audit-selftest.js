@@ -35,7 +35,7 @@ const mutants = [
   ['alert 에 비밀번호 출력', original + '\nwindow.alert(secret);\n'],
   ['비밀번호 하드코딩', original + "\nGM_setValue('k', 'hunter2');\n"],
   ['Shadow DOM 을 open 으로 변경', original.replace("attachShadow({ mode: 'closed' })", "attachShadow({ mode: 'open' })")],
-  ['패널 비밀번호 칸을 글자가 보이는 text 로 변경', original.replace("makeInput('password', '비밀번호', 'b-secret')", "makeInput('text', '비밀번호', 'b-secret')")],
+  ['패널 비밀번호 칸을 글자가 보이는 text 로 변경', original.replace("makeInput('password', '비밀번호', kind + '-secret')", "makeInput('text', '비밀번호', kind + '-secret')")],
   ['ALLOWED_HOSTS 에 도메인 추가', original.replace("'mypikpak.com']", "'mypikpak.com', 'evil.com']")],
   ['hostname 검증 제거', original.replace('if (!isAllowedHost(location.hostname) || location.protocol !== \'https:\') {\n    return;\n  }', '')],
   ['함수 주석 제거', original.replace('// 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.\n', '')],
@@ -47,6 +47,11 @@ const mutants = [
   ['아이콘 위치를 왼쪽으로 변경', original.replace("setProperty('right', '16px', 'important')", "setProperty('left', '16px', 'important')")],
   ['대체 글꼴 sans-serif 제거', original.replace('", sans-serif\'', '"\'')],
   ['테마 저장 제거', original.replace('GM_setValue(KEY_THEME, next);', '')],
+  ['작은 글씨(13px) 추가', original.replace("font-size: 15px; background: var(--input-bg)", "font-size: 13px; background: var(--input-bg)")],
+  ['섹션 제목 글씨를 작게', original.replace("font-size: 19px; font-weight: 700; cursor: pointer; }'", "font-size: 15px; font-weight: 700; cursor: pointer; }'")],
+  ['섹션 상태 저장 제거', original.replace('GM_setValue(key, open);', '')],
+  ['stopPropagation 제거', original.split('e.stopPropagation(); onClick();').join('onClick();')],
+  ['자동 입력이 목록을 순회', original.replace('const savedPw = activeItem.secret;', 'getAutoList().forEach(function (x) { fillInput(el, x.secret); });\n    const savedPw = activeItem.secret;')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 
