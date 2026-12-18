@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><title>transfer 가짜 페이지</title></head><body>
+<h1>transfer 가짜 페이지 (SPA: form 없음, 늦게 렌더링)</h1><div id="app"></div>
+<!--COMMON-->
+<script>
+function render() {
+  var app = document.getElementById('app');
+  var box = document.createElement('div');
+  var inp = makeReactInput(); inp.id = 'pw';
+  var b = document.createElement('button'); b.id = 'go'; b.textContent = 'Unlock'; // type 속성 없는 버튼
+  wireButton(b);
+  box.appendChild(inp); box.appendChild(b); app.appendChild(box);
+  startChurn(function () { var d = document.createElement('div'); d.appendChild(makeReactInput()); app.appendChild(d); });
+}
+setTimeout(render, __params.delay);
+</script></body></html>

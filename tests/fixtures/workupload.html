@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><title>workupload 가짜 페이지</title></head><body>
+<h1>workupload 가짜 페이지 (숨겨진 가짜 입력창 + Vue 방식)</h1>
+<input type="password" id="decoy" style="display:none">
+<div id="app"></div>
+<!--COMMON-->
+<script>
+function render() {
+  var form = document.createElement('form');
+  var wrap = document.createElement('div'); var wrap2 = document.createElement('div');
+  var inp = makeVueInput(); inp.id = 'pw';
+  var b = document.createElement('input'); b.type = 'submit'; b.id = 'go'; b.value = 'Go';
+  wireButton(b);
+  wrap2.appendChild(inp); wrap.appendChild(wrap2); form.appendChild(wrap); form.appendChild(b);
+  document.getElementById('app').appendChild(form);
+  startChurn(function () { form.appendChild(makeVueInput()); });
+}
+setTimeout(render, __params.delay);
+</script></body></html>

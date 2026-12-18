@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><title>kio 가짜 페이지</title></head><body>
+<h1>kio 가짜 페이지 (form + React 방식 입력창)</h1><div id="host"></div>
+<!--COMMON-->
+<script>
+function render() {
+  var form = document.createElement('form');
+  var inp = makeReactInput(); inp.id = 'pw'; inp.name = 'password';
+  form.appendChild(inp);
+  if (!__params.nobtn) {
+    var b = document.createElement('button'); b.type = 'submit'; b.id = 'go'; b.textContent = '확인';
+    wireButton(b); form.appendChild(b);
+  }
+  form.addEventListener('submit', function (e) { e.preventDefault(); __t.submits++; });
+  document.getElementById('host').appendChild(form);
+  startChurn(function () { form.appendChild(makeReactInput()); });
+}
+setTimeout(render, __params.delay);
+</script></body></html>

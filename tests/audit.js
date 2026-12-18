@@ -1,0 +1,162 @@
+// [1차 검증] 정적 문법 + 보안 자동 감사
+// 사용법: node tests/audit.js   (모든 항목이 PASS 여야 종료코드 0)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+
+const FILE = path.join(__dirname, '..', 'autofill.user.js');
+const ALLOWED = ['kio.ac', 'transfer.it', 'workupload.com', 'mypikpak.com'];
+const ALLOWED_GRANTS = ['GM_getValue', 'GM_registerMenuCommand', 'GM_setValue'];
+
+// 금지 패턴 (한 건이라도 있으면 FAIL). 주석/문자열 안에 있어도 잡습니다.
+const FORBIDDEN = [
+  ['fetch', /\bfetch\b/],
+  ['XMLHttpRequest', /XMLHttpRequest/],
+  ['GM_xmlhttpRequest', /GM[._]xmlhttpRequest/i],
+  ['eval', /\beval\b/],
+  ['new Function', /new\s+Function/],
+  ['@require', /@require/],
+  ['@resource', /@resource/],
+  ['@connect', /@connect/],
+  ['@include/@exclude', /@(include|exclude)\b/],
+  ['WebSocket / EventSource', /\b(WebSocket|EventSource)\b/],
+  ['sendBeacon', /sendBeacon/],
+  ['import() / importScripts', /\bimport\s*\(|importScripts/],
+  ['document.write', /document\.write/],
+  ['innerHTML / outerHTML', /\b(inner|outer)HTML\b/],
+  ['new Image', /new\s+Image\b/],
+  ['script/iframe/img 태그 생성', /createElement\(\s*['"`](script|iframe|img)/i],
+  ['위험한 GM 기능', /GM_(openInTab|download|setClipboard|notification|addElement|cookie)/],
+  ['window.open', /window\.open\s*\(/]
+];
+
+// 소스에서 문자열과 주석을 제거한 "코드만" 남긴 버전을 만듭니다. (로그 변수 노출 검사용)
+function stripStringsAndComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    .replace(/'(?:\\.|[^'\\\n])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\\n])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``');
+}
+
+// 'console.' 같은 시작 문구부터 괄호가 닫힐 때까지의 호출 전체 텍스트를 모두 뽑습니다.
+function extractCalls(code, startToken) {
+  const calls = [];
+  let from = 0;
+  for (;;) {
+    const idx = code.indexOf(startToken, from);
+    if (idx === -1) { break; }
+    const open = code.indexOf('(', idx);
+    if (open === -1) { break; }
+    let depth = 0, i = open;
+    for (; i < code.length; i++) {
+      if (code[i] === '(') { depth++; }
+      else if (code[i] === ')') { depth--; if (depth === 0) { break; } }
+    }
+    calls.push(code.slice(idx, i + 1));
+    from = idx + startToken.length;
+  }
+  return calls;
+}
+
+function parseHeader(src) {
+  const m = src.match(/\/\/ ==UserScript==([\s\S]*?)\/\/ ==\/UserScript==/);
+  const header = m ? m[1] : '';
+  const entries = [];
+  header.split('\n').forEach(function (line) {
+    const mm = line.match(/^\/\/\s*@(\S+)\s*(.*)$/);
+    if (mm) { entries.push([mm[1], mm[2].trim()]); }
+  });
+  return { exists: !!m, entries: entries, endIndex: m ? m.index + m[0].length : 0 };
+}
+
+function sameSet(a, b) {
+  return a.length === b.length && a.slice().sort().join('|') === b.slice().sort().join('|');
+}
+
+// 소스 텍스트를 받아 검사 결과 목록을 돌려줍니다. (selftest 에서도 재사용)
+function runAudit(src, filePath, opts) {
+  const results = [];
+  const add = function (name, pass, detail, explain) { results.push({ name: name, pass: pass, detail: detail, explain: explain }); };
+
+  // 1) 문법 검사
+  if (!opts || !opts.skipSyntax) {
+    const tmp = filePath || FILE;
+    const syntaxTarget = (filePath && filePath !== FILE) ? filePath : tmp;
+    const r = cp.spawnSync(process.execPath, ['--check', syntaxTarget], { encoding: 'utf8' });
+    add('문법 검사 (node --check)', r.status === 0, r.status === 0 ? '오류 없음' : r.stderr.split('\n').slice(0, 3).join(' '), '코드에 오타나 문법 실수가 없는지 확인');
+  }
+
+  // 2) 금지 함수/키워드 0건
+  FORBIDDEN.forEach(function (f) {
+    const hits = (src.match(new RegExp(f[1].source, 'g')) || []).length;
+    add('금지 항목 0건: ' + f[0], hits === 0, hits + '건', '외부로 데이터를 보내거나 위험하게 코드를 실행하는 기능이 없는지 확인');
+  });
+
+  // 3) 헤더 검사
+  const h = parseHeader(src);
+  add('메타 헤더 존재', h.exists, h.exists ? 'OK' : '헤더 없음', '템퍼몽키가 읽는 설정 블록이 있는지 확인');
+  const matches = h.entries.filter(function (e) { return e[0] === 'match'; }).map(function (e) { return e[1]; });
+  const expectedMatches = ALLOWED.map(function (d) { return 'https://' + d + '/*'; });
+  add('@match 가 정확히 허용 4개', sameSet(matches, expectedMatches), matches.join(', '), '지정한 4개 사이트 외 다른 주소에서는 실행되지 않는지 확인');
+  const grants = h.entries.filter(function (e) { return e[0] === 'grant'; }).map(function (e) { return e[1]; });
+  add('@grant 가 허용된 3개뿐', sameSet(grants, ALLOWED_GRANTS), grants.join(', '), '브라우저 내부 저장소/메뉴 외 권한을 요구하지 않는지 확인');
+
+  // 4) 본문에 URL 문자열 없음
+  const body = src.slice(h.endIndex);
+  const urls = body.match(/https?:\/\/[^\s'"`)]*/g) || [];
+  add('본문에 URL 주소 없음', urls.length === 0, urls.length + '건', '코드 안에 접속할 외부 주소가 숨어 있지 않은지 확인');
+
+  // 5) ALLOWED_HOSTS 와 hostname 검증
+  const am = body.match(/ALLOWED_HOSTS\s*=\s*\[([^\]]*)\]/);
+  const hosts = am ? (am[1].match(/'([^']+)'|"([^"]+)"/g) || []).map(function (s) { return s.slice(1, -1); }) : [];
+  add('ALLOWED_HOSTS 가 허용 4개와 동일', sameSet(hosts, ALLOWED), hosts.join(', '), '실행 시점 도메인 목록이 @match 와 같은지 확인');
+  add('실행 시점 hostname 재검증 존재', /if\s*\(\s*!isAllowedHost\(\s*location\.hostname\s*\)[\s\S]{0,80}?return\s*;/.test(body), '', '접속 주소를 한 번 더 확인하고 아니면 즉시 종료하는지 확인');
+
+  // 6) 로그/알림에 비밀번호 노출 없음
+  const code = stripStringsAndComments(body);
+  const leakRe = /\b(savedPw|typed|pw|pass|passwd|password|secret|GM_getValue)\b|\.value\b/i;
+  const outputs = extractCalls(code, 'console.').concat(extractCalls(code, 'alert('), extractCalls(code, 'prompt('));
+  const leaks = outputs.filter(function (c) { return leakRe.test(c); });
+  add('콘솔/알림 출력에 비밀번호 변수 없음', leaks.length === 0, leaks.length ? leaks[0].replace(/\s+/g, ' ') : outputs.length + '개 출력 호출 점검', '비밀번호가 화면 로그나 알림창에 찍히지 않는지 확인');
+
+  // 7) 비밀번호 하드코딩 없음: GM_setValue 의 값에 비어있지 않은 문자열 리터럴 금지
+  const setCalls = extractCalls(body, 'GM_setValue(');
+  const hard = setCalls.filter(function (c) { return /,\s*(['"`])(?!\1)[\s\S]+?\1/.test(c); });
+  add('비밀번호 하드코딩 없음 (GM_setValue)', hard.length === 0, setCalls.length + '개 호출 점검', '저장하는 값이 코드에 박혀 있지 않고 사용자 입력/불리언인지 확인');
+
+  // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
+  const lines = src.split('\n');
+  const missing = [];
+  lines.forEach(function (line, i) {
+    if (i < 0 || !/^\s*function\s+\w+\s*\(/.test(line)) { return; }
+    let j = i - 1;
+    while (j >= 0 && lines[j].trim() === '') { j--; }
+    const prev = j >= 0 ? lines[j].trim() : '';
+    if (!(prev.startsWith('//') && /[가-힣]/.test(prev))) { missing.push((i + 1) + '행 ' + line.trim()); }
+  });
+  add('모든 함수 앞에 한글 주석', missing.length === 0, missing.length ? missing.join(' / ') : '누락 없음', '초보자도 읽을 수 있게 함수마다 설명이 있는지 확인');
+  const commentLines = lines.filter(function (l) { return l.trim().startsWith('//'); }).length;
+  const ratio = commentLines / lines.length;
+  add('주석 비율 25% 이상', ratio >= 0.25, (ratio * 100).toFixed(0) + '%', '전체 코드 중 설명 주석이 충분한지 확인');
+
+  return results;
+}
+
+function printResults(results) {
+  results.forEach(function (r) {
+    console.log((r.pass ? 'PASS' : 'FAIL') + '  ' + r.name + (r.detail ? '  → ' + r.detail : ''));
+  });
+  const failed = results.filter(function (r) { return !r.pass; }).length;
+  console.log('\n[1차 검증] ' + results.length + '개 항목 중 FAIL ' + failed + '개');
+  return failed;
+}
+
+module.exports = { runAudit: runAudit, FILE: FILE };
+
+if (require.main === module) {
+  const src = fs.readFileSync(FILE, 'utf8');
+  process.exit(printResults(runAudit(src, FILE)) === 0 ? 0 : 1);
+}

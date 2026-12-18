@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>mypikpak 가짜 페이지</title></head><body>
+<h1>mypikpak 가짜 페이지 (처음엔 비활성 입력창, div 버튼)</h1><div id="app"></div>
+<!--COMMON-->
+<script>
+var app = document.getElementById('app');
+var inp = makeReactInput(); inp.id = 'pw'; inp.disabled = true;
+var b = document.createElement('div'); b.setAttribute('role', 'button'); b.id = 'go'; b.textContent = '확인';
+wireButton(b);
+app.appendChild(inp); app.appendChild(b);
+setTimeout(function () {
+  inp.disabled = false;
+  startChurn(function () { app.appendChild(makeReactInput()); });
+}, __params.delay);
+</script></body></html>

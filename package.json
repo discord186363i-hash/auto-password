@@ -1,0 +1,15 @@
+{
+  "name": "auto-password",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tampermonkey 자동 비밀번호 입력 스크립트와 자동 검증 도구 (배포 파일 autofill.user.js 는 의존성 없음)",
+  "scripts": {
+    "audit": "node tests/audit.js",
+    "audit:selftest": "node tests/audit-selftest.js",
+    "test:browser": "node tests/run-browser-tests.js",
+    "test": "node tests/run-all.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0"
+  }
+}

@@ -1,0 +1,55 @@
+// 가짜 사이트들이 공통으로 쓰는 도우미 코드 (테스트 전용)
+(function () {
+  var params = new URLSearchParams(location.search);
+  // delay: 입력창이 나타나기까지 걸리는 시간(ms), churn: 화면을 계속 바꿔 무한루프 유발 시도, nobtn: 제출 버튼 없는 form
+  window.__params = {
+    delay: Number(params.get('delay') || 0),
+    churn: params.get('churn') === '1',
+    nobtn: params.get('nobtn') === '1'
+  };
+  // 페이지가 받은 이벤트/제출 횟수를 기록하는 장부
+  window.__t = { input: 0, change: 0, accepted: null, submits: 0 };
+
+  var proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+  // React 처럼 동작하는 입력창: el.value= 로 직접 넣으면 "변화 없음"으로 무시하는 값 추적기를 흉내냅니다.
+  window.makeReactInput = function () {
+    var el = document.createElement('input');
+    el.type = 'password';
+    var tracked = '';
+    Object.defineProperty(el, 'value', {
+      configurable: true,
+      get: function () { return proto.get.call(this); },
+      set: function (v) { tracked = String(v); proto.set.call(this, v); }
+    });
+    document.addEventListener('input', function (e) {
+      if (e.target !== el) { return; }
+      window.__t.input++;
+      var current = proto.get.call(el);
+      if (current !== tracked) { tracked = current; window.__t.accepted = current; }
+    });
+    document.addEventListener('change', function (e) { if (e.target === el) { window.__t.change++; } });
+    return el;
+  };
+
+  // Vue 처럼 동작하는 입력창: input 이벤트가 오면 값을 모델에 반영합니다.
+  window.makeVueInput = function () {
+    var el = document.createElement('input');
+    el.type = 'password';
+    el.addEventListener('input', function () { window.__t.input++; window.__t.accepted = el.value; });
+    el.addEventListener('change', function () { window.__t.change++; });
+    return el;
+  };
+
+  // 버튼을 눌렀을 때 "제출 1회"로 기록합니다. (실제 이동은 막음)
+  window.wireButton = function (btn) {
+    btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.submits++; });
+  };
+
+  // churn=1 이면 0.1초마다 새 비밀번호 입력창을 20번 추가합니다. (화면이 계속 바뀌는 SPA 흉내)
+  window.startChurn = function (addFn) {
+    if (!window.__params.churn) { return; }
+    var n = 0;
+    var id = setInterval(function () { addFn(); if (++n >= 20) { clearInterval(id); } }, 100);
+  };
+})();
