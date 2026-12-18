@@ -19,15 +19,15 @@
 //  1) 허용된 4개 사이트인지 한 번 더 확인합니다. (아니면 아무것도 안 하고 종료)
 //  2) 화면 왼쪽 하단에 🔑 아이콘을 띄웁니다. (Shadow DOM 으로 사이트 디자인과 완전히 분리)
 //     누르면 패널이 열립니다.
-//       [자동 입력] 이 사이트 전용 비밀번호 목록(1. 2. 3. ... ▲▼ 로 순서 변경). 자동 실행 ON 이면
+//       [자동 입력] 이 사이트 전용 비밀번호 목록(1. 2. 3. ... 항목을 끌어다 놓아 순서 변경). 자동 실행 ON 이면
 //                   1번 → 2번 → 3번 순서로 입력·제출하다가, 입력창이 사라지면 성공으로 보고 멈춥니다.
 //                   마지막 번호까지 시도하면 반드시 멈춥니다. (새로고침돼도 sessionStorage 로 이어서 진행)
 //       [선택 입력] 자주 쓰는 비밀번호 목록 (모든 사이트 공통)
-//       두 목록 모두: 비밀번호 버튼(••••••) 클릭 = 즉시 입력 + 확인 클릭, 👁️ 보기 / ✏️ 수정 / 🗑️ 삭제, 접기/펼치기
+//       두 목록 모두: 비밀번호 버튼(저장된 글자가 그대로 보임) 클릭 = 즉시 입력 + 확인 클릭, ✏️ 수정 / 🗑️ 삭제, 접기/펼치기
 //       [하단]  테스트 모드(기본 ON): 초록 테두리만 표시하고 입력/제출은 하지 않음
 //  3) 비밀번호 입력창이 늦게 나타나도 MutationObserver 로 기다렸다가 찾습니다.
 //  ※ 비밀번호는 코드에 적혀 있지 않고, 브라우저 내부 저장소(GM_setValue)에만 저장됩니다.
-//  ※ 비밀번호는 콘솔 로그/패널 화면에 절대 출력하지 않습니다. (버튼에는 별명만 표시)
+//  ※ 비밀번호는 콘솔 로그에 절대 출력하지 않습니다. (패널 목록에는 저장된 글자가 그대로 보이니 화면 노출에 주의하세요)
 //  ※ 외부로 데이터를 보내는 기능은 하나도 쓰지 않습니다.
 // ─────────────────────────────────────────────────────────────
 
@@ -86,6 +86,7 @@
   // 아래 2개는 목록의 안전한 개수/길이 제한입니다. (자동 입력은 목록 개수를 넘어 시도하지 않음)
   const LIST_MAX_ITEMS = 20;             // 선택 입력 목록에 넣을 수 있는 최대 개수
   const SECRET_MAX_LENGTH = 200;         // 비밀번호 최대 글자 수
+  const DRAG_CLICK_BLOCK_MS = 400;       // 드래그가 끝난 뒤 이 시간(0.4초) 안의 클릭은 무시 (실수로 비밀번호가 입력되는 것 방지)
 
   // ===== 1. 도메인 검사 =====
 
@@ -112,7 +113,8 @@
   let seqToken = 0;           // 순차 자동 입력의 "현재 번호표". 바뀌면 진행 중이던 순차 입력은 즉시 중단됨
   const highlighted = [];     // 초록 테두리를 표시한 입력창 목록 (테스트 모드를 끌 때 원래대로 돌리기 위함)
   let ui = null;              // 패널 화면 요소 모음 (buildUi 가 채움)
-  const revealed = new Set(); // 👁️ 로 "보기" 상태로 열어 둔 항목의 id. 패널을 닫으면 비워짐
+  let dragState = null;       // 지금 끌고 있는 자동 입력 항목 정보 (없으면 null)
+  let lastDragEndAt = 0;      // 마지막으로 드래그가 끝난 시각 (직후의 실수 클릭을 막는 데 사용)
   let editingId = null;       // ✏️ 로 수정 중인 항목의 id (없으면 null)
 
   // ===== 3. 로그 / 표시 도우미 =====
@@ -229,22 +231,28 @@
     GM_setValue(autoListKey(), list);
   }
 
-  // 자동 입력 목록에서 항목 하나를 위(-1) 또는 아래(+1)로 한 칸 옮깁니다. 바뀐 순서는 바로 저장됩니다.
-  function moveItem(id, step) {
+  // 자동 입력 목록에서 항목(id)을 다른 항목(targetId)의 위(before) 또는 아래(after)로 옮깁니다.
+  // 순서가 실제로 바뀌면 바로 저장하고 true 를 돌려줍니다. (드래그 앤 드롭의 "놓기"에서 사용)
+  function reorderItem(id, targetId, position) {
+    if (id === targetId) { return false; }
     const list = getAutoList();
-    // 지금 위치와 옮길 위치를 계산합니다.
+    // 끌어 온 항목의 현재 위치를 찾습니다.
     let from = -1;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].id === id) { from = i; }
-    }
-    const to = from + step;
-    // 맨 위/맨 아래를 넘어서 옮기려 하면 아무것도 하지 않습니다.
-    if (from < 0 || to < 0 || to >= list.length) { return; }
-    // 두 항목의 자리를 맞바꾸고 저장합니다.
-    const moved = list[from];
-    list[from] = list[to];
-    list[to] = moved;
+    list.forEach(function (item, i) { if (item.id === id) { from = i; } });
+    if (from < 0) { return false; }
+    // 바뀌기 전 순서를 글자로 기억해 두었다가, 나중에 실제로 바뀌었는지 비교합니다.
+    const before = list.map(function (item) { return item.id; }).join(',');
+    // 끌어 온 항목을 목록에서 빼고, 놓은 자리 기준으로 다시 끼워 넣습니다.
+    const moved = list.splice(from, 1)[0];
+    let to = -1;
+    list.forEach(function (item, i) { if (item.id === targetId) { to = i; } });
+    // 놓을 기준 항목이 사라졌다면 아무것도 하지 않습니다.
+    if (to < 0) { return false; }
+    list.splice(position === 'after' ? to + 1 : to, 0, moved);
+    // 순서가 그대로면 저장하지 않습니다.
+    if (list.map(function (item) { return item.id; }).join(',') === before) { return false; }
     saveAutoList(list);
+    return true;
   }
 
   // "auto"(자동 입력) 또는 "sel"(선택 입력) 목록을 꺼내고 저장하는 함수 한 쌍을 돌려줍니다.
@@ -688,7 +696,6 @@
     const api = listApi(kind);
     // 지울 항목만 빼고 나머지로 목록을 다시 만들어 바로 저장합니다.
     api.save(api.get().filter(function (item) { return item.id !== id; }));
-    revealed.delete(id);
     setStatus('삭제했어요.');
   }
 
@@ -726,9 +733,6 @@
   const FONT_FACE_CSS = '@font-face { font-family: "' + FONT_MAIN + '"; src: ' +
     FONT_ALIASES.map(function (name) { return 'local("' + name + '")'; }).join(', ') + '; }';
 
-  // 비밀번호를 가릴 때 보여 주는 글자입니다. (실제 길이는 알려 주지 않도록 항상 6개)
-  const MASK_TEXT = '••••••';
-
   // 섹션(자동 입력 / 선택 입력)별 저장 이름표와 화면에 보일 제목입니다.
   const SECTIONS = {
     auto: { key: KEY_SEC_AUTO, title: '자동 입력' },
@@ -736,6 +740,7 @@
   };
 
   // 패널 안에서 쓰는 CSS 입니다. Shadow DOM 안에만 적용되므로 사이트 디자인과 섞이지 않습니다.
+  // 입력칸/버튼 높이는 --control-height(37px = 기존 [추가] 버튼 높이) 하나로 통일했습니다.
   // 색상은 모두 CSS 변수(--bg, --text ...)로 되어 있어서 라이트/다크 테마를 바꾸면 한 번에 바뀝니다.
   // 글씨 크기는 --ui-font-size 하나(15px = "추가" 영역의 기존 크기)로 모두 통일했습니다. 바꾸려면 이 값 하나만 고치면 됩니다.
   const PANEL_CSS = [
@@ -746,7 +751,7 @@
     // 패널 안 모든 요소의 크기 계산 방식과 글꼴을 정합니다.
     '* { box-sizing: border-box; font-family: ' + FONT_STACK + '; }',
     // 라이트 테마 색상표 (기본)
-    '.wrap { position: relative; --ui-font-size: 15px; --bg: #ffffff; --text: #1f2328; --muted: #565e6b; --card-bg: #eef2f8; --border: #c5cdd9; --accent: #1d5fe0; --accent-bg: #e3edff; --btn-bg: #eceff4; --btn-hover: #dde2ea; --input-bg: #ffffff; --shadow: rgba(0,0,0,.3); }',
+    '.wrap { position: relative; --ui-font-size: 15px; --control-height: 37px; --bg: #ffffff; --text: #1f2328; --muted: #565e6b; --card-bg: #eef2f8; --border: #c5cdd9; --accent: #1d5fe0; --accent-bg: #e3edff; --btn-bg: #eceff4; --btn-hover: #dde2ea; --input-bg: #ffffff; --shadow: rgba(0,0,0,.3); }',
     // 다크 테마 색상표
     '.wrap[data-theme="dark"] { --bg: #1d1f24; --text: #f2f3f5; --muted: #aab1bd; --card-bg: #2a2d35; --border: #4a4f5c; --accent: #8ab4ff; --accent-bg: #2b3a5c; --btn-bg: #343843; --btn-hover: #444a59; --input-bg: #14161a; --shadow: rgba(0,0,0,.7); }',
     // 평소에는 작고 살짝 투명, 마우스를 올리거나 열려 있으면 선명하게
@@ -773,25 +778,29 @@
     // 한 줄에 입력칸과 버튼을 나란히 놓는 규칙
     '.row { display: flex; gap: 6px; align-items: center; margin: 5px 0; }',
     // 입력칸 모양
-    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--ui-font-size); background: var(--input-bg); color: var(--text); }',
-    // 추가/저장/취소 같은 보조 버튼, 아이콘(👁️ ✏️ 🗑️) 버튼 모양
-    'button.btn, button.icon { padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--btn-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; white-space: nowrap; }',
-    'button.icon { padding: 8px 7px; font-size: var(--ui-font-size); }',
+    // (입력칸과 [추가]/[저장] 버튼은 같은 --control-height 를 써서 높이가 항상 똑같습니다)
+    'input[type="text"] { flex: 1; min-width: 0; height: var(--control-height); box-sizing: border-box; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--ui-font-size); background: var(--input-bg); color: var(--text); }',
+    // 추가/저장/취소 같은 보조 버튼, 아이콘(✏️ 🗑️) 버튼 모양
+    'button.btn, button.icon { height: var(--control-height); box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--btn-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; white-space: nowrap; }',
+    'button.icon { padding: 0 7px; }',
     'button.btn:hover, button.icon:hover { background: var(--btn-hover); }',
     // 클립보드 바로 입력 버튼: 눈에 잘 띄는 큰 버튼
     'button.clip { width: 100%; padding: 12px 12px; margin: 0 0 4px; border: 2px solid var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--text); font-size: var(--ui-font-size); font-weight: 700; cursor: pointer; }',
     'button.clip:hover { background: var(--card-bg); }',
     // 목록의 별명 버튼(누르면 바로 입력): 긴 별명은 ... 으로 줄임
-    'button.pick { flex: 1; min-width: 0; text-align: left; padding: 11px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    'button.pick { flex: 1; min-width: 0; min-height: var(--control-height); box-sizing: border-box; text-align: left; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; white-space: normal; word-break: break-all; }',
     'button.pick:hover { background: var(--card-bg); }',
-    // 비밀번호를 👁️ 로 펼쳐 보는 중에는 긴 비밀번호도 줄바꿈해서 전부 보여 줍니다.
-    'button.pick.revealed { white-space: normal; word-break: break-all; text-overflow: clip; }',
+    // 자동 입력 목록의 항목 한 줄: 끌 수 있다는 표시(grab 커서), 끌고 있는 항목은 반투명, 놓을 자리는 위/아래 굵은 선으로 표시
+    '.item { border-top: 3px solid transparent; border-bottom: 3px solid transparent; border-radius: 4px; }',
+    '.item[draggable="true"] { cursor: grab; }',
+    '.item.dragging { opacity: .45; cursor: grabbing; }',
+    '.item.dragging * { cursor: grabbing; }',
+    '.item.drop-before { border-top-color: var(--accent); }',
+    '.item.drop-after { border-bottom-color: var(--accent); }',
+    // 끌기 손잡이(⠿)
+    '.grip { cursor: grab; user-select: none; color: var(--muted); min-width: 16px; text-align: center; }',
     // 자동 입력 목록의 순서 번호(1. 2. 3. ...)
     '.num { min-width: 26px; text-align: right; font-weight: 700; }',
-    // 더 이상 위/아래로 옮길 수 없는 ▲▼ 버튼은 흐리게
-    'button.icon:disabled { opacity: .35; cursor: default; }',
-    // 비밀번호 확인 줄(👁️ 를 눌렀을 때만 나타남)
-    '.secret-line { margin: 0 0 6px 4px; font-family: ui-monospace, Consolas, monospace; font-size: var(--ui-font-size); color: var(--muted); word-break: break-all; }',
     // 목록이 비었을 때 문구 / 스위치 줄 모양
     '.empty { color: var(--muted); font-size: var(--ui-font-size); padding: 4px; }',
     'label.sw { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: var(--ui-font-size); padding: 3px 0; }',
@@ -818,16 +827,20 @@
     return el;
   }
 
-  // 글자 입력칸을 만듭니다. (비밀번호 칸은 type="password" 로 가려서 보여 줌)
+  // 글자 입력칸을 만듭니다. 비밀번호를 무슨 글자로 치는지 바로 보이도록 type="text" 이고,
+  // 자동완성·맞춤법 밑줄·자동 대문자 등은 꺼서 오타 없이 그대로 입력되게 합니다.
   function makeInput(type, placeholder, className) {
     const input = makeEl('input', className);
     input.type = type;
     input.placeholder = placeholder;
     input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('autocorrect', 'off');
     return input;
   }
 
-  // 작은 아이콘 버튼(👁️ ✏️ 🗑️)을 만듭니다.
+  // 작은 아이콘 버튼(✏️ 🗑️)을 만듭니다.
   // 누를 때 이벤트가 위로 번지지 않게(stopPropagation) 해서, 비밀번호가 의도치 않게 입력되는 일이 없습니다.
   function makeIconButton(symbol, extraClass, label, onClick) {
     const btn = makeEl('button', 'icon ' + extraClass, symbol);
@@ -880,11 +893,10 @@
     renderSections();
   }
 
-  // 패널을 닫습니다. 닫을 때 "보기" 로 열어 둔 비밀번호는 다시 가리고, 수정 중이던 항목도 닫습니다.
+  // 패널을 닫습니다. 수정 중이던 항목도 닫습니다.
   function closePanel() {
     ui.wrap.classList.remove('open');
-    // 확인용으로 펼쳐 둔 비밀번호를 모두 다시 가립니다. (화면 노출 최소화)
-    revealed.clear();
+    // 수정 중이던 항목이 있으면 수정 상태를 닫습니다.
     editingId = null;
     renderAll();
   }
@@ -911,44 +923,113 @@
       if (editingId === item.id) {
         box.appendChild(buildEditRow(kind, item, index));
       } else {
-        box.appendChild(buildItemRow(kind, item, index, list.length));
+        box.appendChild(buildItemRow(kind, item, index));
+      }
+    });
+  }
+
+  // 드래그를 끝냅니다. (놓았을 때/취소했을 때 모두) 표시를 지우고, 직후의 실수 클릭을 막기 위해 시각을 기록합니다.
+  function finishDrag() {
+    dragState = null;
+    lastDragEndAt = Date.now();
+    const box = ui.sections.auto.list;
+    Array.prototype.forEach.call(box.querySelectorAll('.item'), function (el) {
+      el.classList.remove('dragging', 'drop-before', 'drop-after');
+    });
+  }
+
+  // 놓을 자리 표시(위/아래 굵은 선)를 모두 지웁니다.
+  function clearDropMarks(box) {
+    Array.prototype.forEach.call(box.querySelectorAll('.item'), function (el) {
+      el.classList.remove('drop-before', 'drop-after');
+    });
+  }
+
+  // 마우스 위치로 "어느 항목의 위/아래에 놓을지"를 계산합니다. 항목 위가 아니면 맨 위/맨 아래로 봅니다.
+  function dropTargetFor(e, box) {
+    // 목록에 있는 모든 항목 줄을 모읍니다. (항목이 없으면 놓을 곳도 없음)
+    const items = box.querySelectorAll('.item');
+    if (items.length === 0) { return null; }
+    // 마우스가 항목 줄 위에 있는지 확인합니다.
+    const over = e.target && e.target.closest ? e.target.closest('.item') : null;
+    if (over) {
+      const rect = over.getBoundingClientRect();
+      return { id: over.getAttribute('data-id'), position: e.clientY < rect.top + rect.height / 2 ? 'before' : 'after' };
+    }
+    // (항목 위가 아닌 곳: 줄 사이의 틈이나 목록의 아래쪽 빈 공간)
+    // 항목 사이 빈 곳/아래쪽이면: 맨 위보다 위는 첫 항목 앞, 그 밖에는 마지막 항목 뒤
+    const first = items[0];
+    if (e.clientY < first.getBoundingClientRect().top) { return { id: first.getAttribute('data-id'), position: 'before' }; }
+    return { id: items[items.length - 1].getAttribute('data-id'), position: 'after' };
+  }
+
+  // 자동 입력 목록(box)에 "끌어다 놓기" 이벤트(dragover/dragleave/drop)를 연결합니다. 섹션을 만들 때 한 번만 호출합니다.
+  function attachDropHandlers(box) {
+    // 끄는 중 항목 위를 지나갈 때: 놓을 자리를 위/아래 선으로 보여 줍니다.
+    box.addEventListener('dragover', function (e) {
+      if (!dragState) { return; }
+      e.preventDefault();   // 이걸 해야 "여기에 놓을 수 있음" 이 됩니다.
+      if (e.dataTransfer) { e.dataTransfer.dropEffect = 'move'; }
+      // 지금 마우스 위치가 가리키는 "놓을 자리"를 계산하고, 이전 표시는 지웁니다.
+      const target = dropTargetFor(e, box);
+      clearDropMarks(box);
+      if (!target) { return; }
+      Array.prototype.forEach.call(box.querySelectorAll('.item'), function (el) {
+        if (el.getAttribute('data-id') === target.id && target.id !== dragState.id) {
+          el.classList.add(target.position === 'after' ? 'drop-after' : 'drop-before');
+        }
+      });
+    });
+    // 목록 밖으로 나가면 표시를 지웁니다.
+    // (항목 사이를 지나갈 때마다 dragleave 가 계속 발생하므로, 진짜 밖으로 나갔을 때만 지우도록 확인)
+    // (relatedTarget: 마우스가 옮겨 간 곳. 목록 안쪽이면 그대로 두고, 밖이면 표시를 지움)
+    box.addEventListener('dragleave', function (e) {
+      if (!e.relatedTarget || !box.contains(e.relatedTarget)) { clearDropMarks(box); }
+    });
+    // 놓았을 때: 순서를 바꾸고 바로 저장한 뒤, 번호(1. 2. 3.)가 다시 매겨지도록 목록을 다시 그립니다.
+    box.addEventListener('drop', function (e) {
+      if (!dragState) { return; }
+      e.preventDefault();
+      // 끌어 온 항목의 id 를 먼저 꺼내 둡니다. (finishDrag 가 dragState 를 비우기 때문)
+      const draggedId = dragState.id;
+      const target = dropTargetFor(e, box);
+      const changed = !!target && reorderItem(draggedId, target.id, target.position);
+      finishDrag();
+      if (changed) {
+        renderItems('auto');
+        setStatus('순서를 바꿨어요.');
       }
     });
   }
 
   // 항목 한 줄을 만듭니다.
-  // 자동 입력: [번호] [비밀번호 버튼] [▲] [▼] [👁️] [✏️] [🗑️] / 선택 입력: [비밀번호 버튼] [👁️] [✏️] [🗑️]
-  function buildItemRow(kind, item, index, total) {
-    // group: 항목 한 줄을 담는 상자
+  // 자동 입력: [⠿ 끌기] [번호] [비밀번호 버튼] [✏️] [🗑️] / 선택 입력: [비밀번호 버튼] [✏️] [🗑️]
+  function buildItemRow(kind, item, index) {
+    // group: 항목 한 줄을 담는 상자 (자동 입력 목록에서는 이 상자 전체가 끌 수 있는 대상)
     const group = makeEl('div', 'item');
+    // 놓을 자리를 계산할 때 어느 항목인지 알아보도록 id 를 달아 둡니다. (비밀번호가 아님)
+    group.setAttribute('data-id', item.id);
     const row = makeEl('div', 'row');
-    // 자동 입력 목록: 입력되는 순서를 알려 주는 번호(1. 2. 3. ...)
-    if (kind === 'auto') { row.appendChild(makeEl('span', 'num', (index + 1) + '.')); }
-    // 비밀번호 버튼: 평소에는 ••••••, 👁️ 로 연 항목만 실제 글자. 누르면 즉시 입력 + 확인 버튼 클릭
-    const shown = revealed.has(item.id);
-    const pick = makeEl('button', shown ? 'pick revealed' : 'pick', shown ? item.secret : MASK_TEXT);
+    // 자동 입력 목록: 끌기 손잡이와 순서 번호(1. 2. 3. ...)
+    if (kind === 'auto') {
+      const grip = makeEl('span', 'grip', '⠿');
+      grip.setAttribute('aria-hidden', 'true');
+      grip.title = '끌어서 순서 바꾸기';
+      row.appendChild(grip);
+      row.appendChild(makeEl('span', 'num', (index + 1) + '.'));
+    }
+    // 비밀번호 버튼: 저장된 비밀번호가 그대로 보입니다. 누르면 즉시 입력 + 확인 버튼 클릭
+    const pick = makeEl('button', 'pick', item.secret);
     pick.type = 'button';
     pick.title = '클릭하면 바로 입력';
     pick.setAttribute('aria-label', (kind === 'auto' ? (index + 1) + '번 ' : '') + '비밀번호 입력');
-    // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
-    pick.addEventListener('mousedown', function (e) { e.preventDefault(); });
-    // 직접 누르면 순서와 상관없이 이 항목이 즉시 입력됩니다.
-    pick.addEventListener('click', function () { applySelected(item.secret, kind === 'auto' ? (index + 1) + '번' : '선택 항목'); });
+    // 직접 누르면 순서와 상관없이 이 항목이 즉시 입력됩니다. (방금 드래그한 직후의 실수 클릭은 무시)
+    pick.addEventListener('click', function () {
+      if (dragState || Date.now() - lastDragEndAt < DRAG_CLICK_BLOCK_MS) { return; }
+      applySelected(item.secret, kind === 'auto' ? (index + 1) + '번' : '선택 항목');
+    });
     row.appendChild(pick);
-    // 자동 입력 목록: 순서를 위(▲)/아래(▼)로 바꾸는 버튼 (맨 위/맨 아래에서는 비활성)
-    if (kind === 'auto') {
-      const up = makeIconButton('▲', 'up', '위로 이동', function () { moveItem(item.id, -1); renderItems('auto'); });
-      up.disabled = index === 0;
-      const down = makeIconButton('▼', 'down', '아래로 이동', function () { moveItem(item.id, 1); renderItems('auto'); });
-      down.disabled = index === total - 1;
-      row.appendChild(up);
-      row.appendChild(down);
-    }
-    // 👁️ 보기/숨기기, ✏️ 수정, 🗑️ 삭제: 모두 입력을 실행하지 않습니다.
-    row.appendChild(makeIconButton('👁️', 'eye', '비밀번호 보기/숨기기', function () {
-      if (revealed.has(item.id)) { revealed.delete(item.id); } else { revealed.add(item.id); }
-      renderItems(kind);
-    }));
+    // ✏️ 수정, 🗑️ 삭제: 입력을 실행하지 않습니다.
     row.appendChild(makeIconButton('✏️', 'edit', '수정', function () {
       editingId = item.id;
       renderAll();
@@ -959,16 +1040,36 @@
     }));
     // 완성한 한 줄을 상자에 넣습니다.
     group.appendChild(row);
+    // 자동 입력 목록이고 수정 중인 항목이 없을 때만 끌 수 있습니다. (수정 중에는 입력칸 글자를 마우스로 선택할 수 있도록 꺼 둠)
+    const canDrag = kind === 'auto' && editingId === null;
+    group.setAttribute('draggable', canDrag ? 'true' : 'false');
+    if (canDrag) {
+      // 끌기 시작: 이 항목을 기억하고 반투명하게 만듭니다. (끌어갈 글자에는 비밀번호를 넣지 않음)
+      group.addEventListener('dragstart', function (e) {
+        dragState = { id: item.id };
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', 'autofill-item');
+        }
+        group.classList.add('dragging');
+      });
+      // 끌기 끝(놓았든 취소했든): 표시를 지우고, 직후의 실수 클릭을 막습니다.
+      // (취소했을 때도 dragend 는 발생하므로 표시가 남지 않습니다)
+      group.addEventListener('dragend', finishDrag);
+    }
     return group;
   }
 
-  // 수정 중인 항목의 한 줄을 만듭니다: [번호(자동 입력만)] [비밀번호 칸(가림)] [저장] [취소]
+  // 수정 중인 항목의 한 줄을 만듭니다: [번호(자동 입력만)] [비밀번호 칸] [저장] [취소]
+  // 수정 중에는 입력칸의 글자를 마우스로 선택할 수 있도록 끌기(draggable)를 꺼 둡니다.
   function buildEditRow(kind, item, index) {
     // 수정 칸 한 줄
     const row = makeEl('div', 'row edit-row');
-    // 수정 칸에 들어갈 입력칸과 버튼들을 만듭니다. (별명은 없고 비밀번호 1칸뿐)
-    const secretInput = makeInput('password', '비밀번호', 'e-secret');
-    secretInput.value = item.secret;   // 현재 비밀번호를 미리 채워 둡니다. (가려서 표시)
+    row.setAttribute('draggable', 'false');
+    // 수정 칸에 들어갈 입력칸과 버튼들을 만듭니다. (별명은 없고 비밀번호 1칸뿐, 글자가 그대로 보임)
+    const secretInput = makeInput('text', '비밀번호', 'e-secret');
+    secretInput.setAttribute('draggable', 'false');
+    secretInput.value = item.secret;   // 현재 비밀번호를 미리 채워 둡니다.
     const saveBtn = makeEl('button', 'btn e-save', '저장');
     saveBtn.type = 'button';
     const cancelBtn = makeEl('button', 'btn e-cancel', '취소');
@@ -1025,10 +1126,12 @@
     }
     // 목록이 그려질 자리 (renderItems 가 채움)
     const list = makeEl('div', 'list list-' + kind);
+    // 자동 입력 목록에만 끌어다 놓기(순서 변경)를 연결합니다.
+    if (kind === 'auto') { attachDropHandlers(list); }
     body.appendChild(list);
     // 추가 입력 줄: [비밀번호(가림)] [추가] — 별명 칸은 없습니다.
     const addRow = makeEl('div', 'row');
-    const secretInput = makeInput('password', '비밀번호', kind + '-secret');
+    const secretInput = makeInput('text', '비밀번호', kind + '-secret');
     const addBtn = makeEl('button', 'btn add ' + kind + '-add', '추가');
     addBtn.type = 'button';
     // 비밀번호 칸 → 추가 버튼 순서로 붙입니다.

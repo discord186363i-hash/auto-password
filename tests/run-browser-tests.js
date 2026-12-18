@@ -385,26 +385,56 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   const autoStore = function (host, extra) { const o = { autofill_dry_run: false, autofill_auto_on: false }; o['autofill_auto_list:' + host] = itemsOf(SECRETS3); return Object.assign(o, extra || {}); };
   const seqStore = function (host, extra) { return autoStore(host, Object.assign({ autofill_auto_on: true }, extra || {})); };
   const listKeyFor = function (kind) { return kind === 'auto' ? 'autofill_auto_list:kio.ac' : 'autofill_saved_list'; };
-  const MASK = '••••••';
+  // HTML5 드래그 앤 드롭 시뮬레이션: 자동 입력 목록의 fromIdx 항목을 toIdx 항목의 위(before)/아래(after)에 놓습니다.
+  //   dragstart → dragover → (drop) → dragend 를 순서대로 발생시키고, 중간 상태(반투명·놓을 자리 선·커서)도 함께 돌려줍니다.
+  const dnd = function (r, fromIdx, toIdx, position, opts) {
+    return r.page.evaluate(function (a) {
+      var root = window.__shadows[0], items = root.querySelectorAll('.list-auto .item'), src = items[a.from], tgt = a.toList ? root.querySelector('.list-auto') : items[a.to];
+      var dt = new DataTransfer();
+      function fire(el, type, y) { var e = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientY: y }); el.dispatchEvent(e); return e; }
+      var y;
+      if (a.toList) { var last = items[items.length - 1].getBoundingClientRect(); y = last.bottom + 8; }
+      else { var rc = tgt.getBoundingClientRect(); y = a.position === 'after' ? rc.top + rc.height * 0.75 : rc.top + rc.height * 0.25; }
+      var out = {}, callsBefore = window.__gm.calls.length;
+      fire(src, 'dragstart', 0);
+      var cs = getComputedStyle(src);
+      out.dragging = src.classList.contains('dragging'); out.opacity = cs.opacity; out.cursorWhileDragging = cs.cursor; out.dataText = dt.getData('text/plain');
+      var over = fire(tgt, 'dragover', y);
+      out.overPrevented = over.defaultPrevented;
+      var t2 = a.toList ? items[items.length - 1] : tgt;
+      out.markBefore = t2.classList.contains('drop-before'); out.markAfter = t2.classList.contains('drop-after');
+      var tcs = getComputedStyle(t2);
+      out.borderTop = tcs.borderTopColor; out.borderBottom = tcs.borderBottomColor;
+      out.savedBeforeDrop = window.__gm.calls.length !== callsBefore;
+      if (a.drop !== false) { fire(tgt, 'drop', y); }
+      fire(src, 'dragend', 0);
+      out.leftovers = root.querySelectorAll('.item.dragging, .item.drop-before, .item.drop-after').length;
+      return out;
+    }, { from: fromIdx, to: toIdx, position: position, toList: !!(opts && opts.toList), drop: opts && opts.drop });
+  };
+  const secretsText = function (r, kind) { return picks(r, kind); };
   const picks = function (r, kind) { return ui.texts(r, '.list-' + kind + ' .pick'); };
   const fxLog = function (r) { return r.page.evaluate(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); }); };
   const secretsOf = function (r, kind) { return ui.gm(r, listKeyFor(kind)).then(function (l) { return (l || []).map(function (x) { return x.secret; }); }); };
 
-  await test('(UI) 별명 입력칸이 없음: 패널의 글자 입력칸 0개, 비밀번호 입력칸은 "추가" 줄에 1개씩뿐', async function () {
+  await test('(UI) 별명 입력칸이 없음: 입력칸은 "추가" 줄에 비밀번호용 1개씩뿐이고 type=text(글자가 그대로 보임)·autocomplete=off·spellcheck=false', async function () {
     const r = await openPage(browser, { store: {} });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
     const info = await r.page.evaluate(function () {
       var root = window.__shadows[0];
-      return { text: root.querySelectorAll('input[type=text]').length, pw: root.querySelectorAll('input[type=password]').length, addRows: ['auto', 'sel'].map(function (k) { return root.querySelector('.' + k + '-secret').parentElement.querySelectorAll('input').length; }), placeholders: Array.prototype.map.call(root.querySelectorAll('input[type=password]'), function (e) { return e.placeholder; }) };
+      return { text: root.querySelectorAll('input[type=text]').length, pw: root.querySelectorAll('input[type=password]').length, addRows: ['auto', 'sel'].map(function (k) { return root.querySelector('.' + k + '-secret').parentElement.querySelectorAll('input').length; }), attrs: Array.prototype.map.call(root.querySelectorAll('input[type=text]'), function (e) { return [e.placeholder, e.getAttribute('autocomplete'), e.getAttribute('spellcheck')].join('|'); }) };
     });
-    eq(info.text, 0, '글자 입력칸(별명)이 있음'); eq(info.pw, 2, '비밀번호 입력칸 개수'); eq(JSON.stringify(info.addRows), JSON.stringify([1, 1]), '추가 줄의 입력칸이 1개가 아님');
+    eq(info.text, 2, '입력칸 개수(추가 줄 2개뿐이어야 함)'); eq(info.pw, 0, 'type=password 입력칸이 있음(가려짐)'); eq(JSON.stringify(info.addRows), JSON.stringify([1, 1]), '추가 줄의 입력칸이 1개가 아님');
+    eq(JSON.stringify(info.attrs), JSON.stringify(['비밀번호|off|false', '비밀번호|off|false']), '입력칸 속성');
+    await ui.type(r, '.auto-secret', 'Abc_123-타이핑확인');
+    eq(await ui.val(r, '.auto-secret'), 'Abc_123-타이핑확인', '친 글자가 그대로 보이지 않음');
     assertClean(r); await r.ctx.close();
   });
 
   for (const kind of ['auto', 'sel']) {
-    await test('(UI) 비밀번호만으로 추가·수정·삭제 [' + (kind === 'auto' ? '자동 입력' : '선택 입력') + ']: 평소 ••••••, 👁️ 로 실제 비밀번호, ✏️ 는 1칸만 수정, 즉시 저장·새로고침 유지', async function () {
+    await test('(UI) 비밀번호만으로 추가·수정·삭제 [' + (kind === 'auto' ? '자동 입력' : '선택 입력') + ']: 목록에 비밀번호가 그대로 보임, ✏️ 는 1칸만 수정, 즉시 저장·새로고침 유지', async function () {
       const r = await openPage(browser, { store: {} });
       await r.goto(url('kio.ac', 'kio', 'delay=20000'));
       await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
@@ -415,23 +445,19 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       assert(!(await ui.gm(r, listKeyFor(kind))), '빈 비밀번호가 저장됨');
       for (const sec of SECRETS3) { await ui.type(r, '.' + kind + '-secret', sec); await ui.click(r, '.' + kind + '-add'); }
       eq(await ui.val(r, '.' + kind + '-secret'), '', '추가 후 입력칸이 비워지지 않음');
-      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK]), '평소에는 ••••••(마스킹)로 보여야 함');
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify(SECRETS3), '저장된 비밀번호가 목록에 그대로 보여야 함');
       eq(JSON.stringify(await secretsOf(r, kind)), JSON.stringify(SECRETS3), '저장 내용');
       const stored = await ui.gm(r, listKeyFor(kind));
       eq(JSON.stringify(Object.keys(stored[0]).sort()), JSON.stringify(['id', 'secret']), '저장 구조에 별명 등이 포함됨');
       let shown = await ui.all(r);
-      assert(SECRETS3.every(function (x) { return shown.indexOf(x) === -1; }), '화면에 비밀번호가 노출됨');
+      assert(SECRETS3.every(function (x) { return shown.indexOf(x) !== -1; }), '목록에 비밀번호가 그대로 표시되지 않음');
+      assert(shown.indexOf('•') === -1 && shown.indexOf('👁') === -1, '마스킹/👁️ 표시가 남아 있음');
       if (kind === 'auto') { eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '순서 번호 표기'); }
-      // 👁️ 보기/숨기기
-      await ui.click(r, '.list-' + kind + ' .eye', 1);
-      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, DUMMY2, MASK]), '👁️ 를 눌렀는데 실제 비밀번호가 보이지 않음');
-      await ui.click(r, '.list-' + kind + ' .eye', 1);
-      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK]), '다시 가려지지 않음');
       // ✏️ 수정: 비밀번호 1칸만
       await ui.click(r, '.list-' + kind + ' .edit', 1);
       eq(await r.page.evaluate(function () { return window.__shadows[0].querySelectorAll('.edit-row input').length; }), 1, '수정 칸이 1개가 아님');
       eq(await ui.val(r, '.e-secret'), DUMMY2, '수정 칸에 현재 비밀번호가 채워지지 않음');
-      eq(await r.page.evaluate(function () { return window.__shadows[0].querySelector('.e-secret').type; }), 'password', '수정 칸이 가려지지 않음');
+      eq(JSON.stringify(await r.page.evaluate(function () { var e = window.__shadows[0].querySelector('.e-secret'); return [e.type, e.getAttribute('autocomplete'), e.getAttribute('spellcheck')]; })), JSON.stringify(['text', 'off', 'false']), '수정 칸이 type=text/autocomplete=off/spellcheck=false 가 아님');
       await ui.type(r, '.e-secret', 'DUMMY_TEST_PW_EDIT'); await ui.click(r, '.e-save');
       eq(JSON.stringify(await secretsOf(r, kind)), JSON.stringify([DUMMY, 'DUMMY_TEST_PW_EDIT', 'DUMMY_TEST_PW_3']), '수정이 저장소에 즉시 반영되지 않음');
       eq(await r.page.evaluate(function () { return !!window.__shadows[0].querySelector('.e-save'); }), false, '저장 후에도 수정 상태');
@@ -454,29 +480,157 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     });
   }
 
-  await test('(UI) 자동 입력 순서: 번호 1. 2. 3. 표기 + ▲▼ 로 순서 변경 즉시 저장·유지 (맨 위 ▲ / 맨 아래 ▼ 비활성, 선택 입력에는 없음)', async function () {
+  await test('(UI) 드래그 앤 드롭: ▲▼ 버튼 없음, ⠿ 손잡이·grab 커서, 끄는 중 반투명 + 놓을 자리 위/아래 선, 놓으면 순서·번호 즉시 변경 + 저장·유지 (선택 입력은 대상 아님)', async function () {
     const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3) }) });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
-    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '번호 표기');
-    const dis = await r.page.evaluate(function () { var u = window.__shadows[0].querySelectorAll('.list-auto .up'), d = window.__shadows[0].querySelectorAll('.list-auto .down'); return { up0: u[0].disabled, up1: u[1].disabled, down2: d[2].disabled, down0: d[0].disabled }; });
-    eq(JSON.stringify(dis), JSON.stringify({ up0: true, up1: false, down2: true, down0: false }), '끝 버튼 비활성 상태');
-    eq(await r.page.evaluate(function () { return window.__shadows[0].querySelectorAll('.list-sel .up, .list-sel .down, .list-sel .num').length; }), 0, '선택 입력에 순서 버튼/번호가 있음');
-    await ui.click(r, '.list-auto .down', 0);   // [2,1,3]
-    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, DUMMY, 'DUMMY_TEST_PW_3']), '▼ 후 순서가 저장되지 않음');
-    await ui.click(r, '.list-auto .up', 2);     // [2,3,1]
-    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '▲ 후 순서가 저장되지 않음');
-    await ui.click(r, '.list-auto .up', 0);     // 비활성(맨 위) — 변화 없음
-    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '맨 위 ▲ 가 동작함');
-    await ui.click(r, '.list-auto .eye', 0);
-    eq((await picks(r, 'auto'))[0], DUMMY2, '번호 순서와 화면 표시가 다름');
+    // 구조: ▲▼ 없음 / 손잡이 / 커서 / draggable
+    const st = await r.page.evaluate(function () {
+      var root = window.__shadows[0];
+      return { updown: root.querySelectorAll('.up, .down').length, arrowBtns: Array.prototype.filter.call(root.querySelectorAll('button.icon'), function (b) { return /[▲▼]/.test(b.textContent); }).length,
+        grips: Array.prototype.map.call(root.querySelectorAll('.list-auto .grip'), function (g) { return g.textContent; }), gripCursor: getComputedStyle(root.querySelector('.grip')).cursor,
+        itemCursor: getComputedStyle(root.querySelector('.list-auto .item')).cursor, drag: Array.prototype.map.call(root.querySelectorAll('.list-auto .item'), function (i) { return i.getAttribute('draggable'); }),
+        selDrag: Array.prototype.map.call(root.querySelectorAll('.list-sel .item'), function (i) { return i.getAttribute('draggable'); }), selGrips: root.querySelectorAll('.list-sel .grip').length };
+    });
+    eq(st.updown, 0, '▲▼ 버튼이 남아 있음'); eq(st.arrowBtns, 0, '▲▼ 글자 버튼이 남아 있음');
+    eq(JSON.stringify(st.grips), JSON.stringify(['⠿', '⠿', '⠿']), '끌기 손잡이(⠿)'); eq(st.gripCursor, 'grab', '손잡이 커서'); eq(st.itemCursor, 'grab', '항목 커서');
+    eq(JSON.stringify(st.drag), JSON.stringify(['true', 'true', 'true']), '자동 입력 항목이 draggable 이 아님');
+    eq(JSON.stringify(st.selDrag), JSON.stringify(['false', 'false', 'false']), '선택 입력 항목이 draggable 임'); eq(st.selGrips, 0, '선택 입력에 손잡이가 있음');
+    // 1번 항목을 3번 항목 "아래"로 → [2,3,1]
+    const o1 = await dnd(r, 0, 2, 'after');
+    eq(o1.dragging, true, '끄는 중 표시(dragging)'); eq(o1.opacity, '0.45', '끄는 중 반투명'); eq(o1.cursorWhileDragging, 'grabbing', '끄는 중 커서');
+    eq(o1.overPrevented, true, '놓을 수 있는 영역으로 표시되지 않음'); eq(o1.markAfter, true, '놓을 자리 아래 선 표시'); eq(o1.markBefore, false, '위 선이 같이 표시됨');
+    assert(o1.borderBottom !== 'rgba(0, 0, 0, 0)' && o1.borderBottom !== 'transparent', '놓을 자리 선이 눈에 보이지 않음: ' + o1.borderBottom);
+    eq(o1.savedBeforeDrop, false, '놓기 전에 저장됨'); eq(o1.leftovers, 0, '끝난 뒤 표시가 남음');
+    assert(o1.dataText.indexOf('DUMMY') === -1, '끌 때 전달하는 글자에 비밀번호가 들어 있음: ' + o1.dataText);
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '놓은 뒤 순서가 저장되지 않음');
+    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '번호가 다시 매겨지지 않음');
+    eq(JSON.stringify(await picks(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '화면 순서');
+    assert((await ui.text(r, '.status')).indexOf('순서를 바꿨어요') !== -1, '안내 문구가 없음');
+    // 3번 항목을 1번 항목 "위"로 → [1,2,3]
+    const o2 = await dnd(r, 2, 0, 'before');
+    eq(o2.markBefore, true, '놓을 자리 위 선 표시'); assert(o2.borderTop !== 'rgba(0, 0, 0, 0)', '위 선이 보이지 않음');
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify(SECRETS3), '위로 옮긴 순서');
+    // 자기 자신 위에 놓기 / 놓지 않고 끝내기 → 변화 없음, 표시 정리
+    await dnd(r, 1, 1, 'before'); eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify(SECRETS3), '자기 자신에게 놓았는데 바뀜');
+    const o3 = await dnd(r, 0, 2, 'after', { drop: false });
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify(SECRETS3), '놓지 않고 끝냈는데 바뀜'); eq(o3.leftovers, 0, '취소 뒤 표시가 남음');
+    // 목록 아래 빈 곳에 놓으면 맨 끝으로
+    await dnd(r, 0, 2, 'after', { toList: true });
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '빈 곳에 놓았을 때 맨 끝으로 가지 않음');
     await r.page.reload({ waitUntil: 'domcontentloaded' });
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '새로고침 후 순서 유지');
-    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '새로고침 후 번호');
     assertClean(r); await r.ctx.close();
   });
+
+  await test('(UI) 드래그 앤 드롭: 실제 마우스로 끌어다 놓기 (1번을 3번 아래로)', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    const pos = await r.page.evaluate(function () { var it = window.__shadows[0].querySelectorAll('.list-auto .item'); function c(e, f) { var b = e.querySelector('.grip').getBoundingClientRect(), t = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: f === 'mid' ? t.y + t.height / 2 : t.y + t.height * 0.8 }; } return { from: c(it[0], 'mid'), to: c(it[2], 'low') }; });
+    await r.page.mouse.move(pos.from.x, pos.from.y); await r.page.mouse.down();
+    await r.page.mouse.move(pos.from.x + 2, pos.from.y + 10, { steps: 3 });
+    await r.page.mouse.move(pos.to.x, pos.to.y, { steps: 10 });
+    await r.page.mouse.up();
+    await sleep(300);
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '실제 마우스 드래그로 순서가 바뀌지 않음');
+    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '번호 재정렬');
+    assertClean(r); await r.ctx.close();
+  });
+
+  await test('(UI) 드래그 직후 항목 클릭이 오작동하지 않음 (끄는 동안·놓은 직후 0.4초 클릭 무시, 이후에는 정상 입력)', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab');
+    // 끄는 도중(dragend 전) 클릭은 무시
+    await r.page.evaluate(function () { var items = window.__shadows[0].querySelectorAll('.list-auto .item'); window.__dt = new DataTransfer(); items[0].dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: window.__dt })); });
+    await ui.click(r, '.list-auto .pick', 1);
+    await sleep(300);
+    eq(await val(r), '', '끄는 도중 클릭으로 입력됨'); eq((await t(r)).submits, 0, '끄는 도중 클릭으로 제출됨');
+    await r.page.evaluate(function () { window.__shadows[0].querySelector('.list-auto .item').dispatchEvent(new DragEvent('dragend', { bubbles: true })); });
+    // 놓은 직후 클릭도 무시
+    await dnd(r, 0, 2, 'after');
+    await ui.click(r, '.list-auto .pick', 0);
+    await sleep(500);
+    eq(await val(r), '', '드래그 직후 클릭으로 입력됨'); eq((await t(r)).submits, 0, '드래그 직후 클릭으로 제출됨'); eq((await t(r)).input, 0, '입력 이벤트 발생');
+    // 시간이 지나면 정상 입력 (순서가 바뀐 [2,3,1] 의 1번째 = DUMMY2)
+    await ui.click(r, '.list-auto .pick', 0);
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+    await sleep(1500);
+    eq(await val(r), DUMMY2, '시간이 지난 뒤 클릭이 입력되지 않음'); eq((await t(r)).submits, 1, '제출 횟수');
+    assertClean(r); await r.ctx.close();
+  });
+
+  await test('(UI) 수정(✏️) 중에는 드래그 비활성(draggable=false)이라 입력칸 글자를 선택할 수 있고, 끝나면 다시 활성', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    const dr = function () { return r.page.evaluate(function () { var root = window.__shadows[0]; var er = root.querySelector('.edit-row'), ei = root.querySelector('.e-secret'); return { items: Array.prototype.map.call(root.querySelectorAll('.list-auto .item'), function (i) { return i.getAttribute('draggable'); }), editRow: er ? er.getAttribute('draggable') : null, editInput: ei ? ei.getAttribute('draggable') : null }; }); };
+    eq(JSON.stringify((await dr()).items), JSON.stringify(['true', 'true', 'true']), '처음 상태');
+    await ui.click(r, '.list-auto .edit', 1);
+    const d1 = await dr();
+    eq(d1.editRow, 'false', '수정 줄이 draggable=false 가 아님'); eq(d1.editInput, 'false', '수정 입력칸이 draggable=false 가 아님');
+    eq(JSON.stringify(d1.items), JSON.stringify(['false', 'false']), '수정 중 다른 항목이 끌 수 있는 상태임');
+    // 수정 중에 끌어보려 해도 순서가 바뀌지 않음
+    const o = await dnd(r, 0, 1, 'after');
+    eq(o.dragging, false, '수정 중인데 끌기가 시작됨');
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify(SECRETS3), '수정 중에 순서가 바뀜');
+    // 입력칸 글자 선택·수정이 가능
+    await r.page.evaluate(function () { var e = window.__shadows[0].querySelector('.e-secret'); e.focus(); e.setSelectionRange(0, 5); });
+    eq(await r.page.evaluate(function () { var e = window.__shadows[0].querySelector('.e-secret'); return e.selectionEnd - e.selectionStart; }), 5, '입력칸 글자를 선택할 수 없음');
+    await ui.click(r, '.e-cancel');
+    eq(JSON.stringify((await dr()).items), JSON.stringify(['true', 'true', 'true']), '수정이 끝났는데 다시 끌 수 없음');
+    await dnd(r, 0, 2, 'after');
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '수정 후 끌기가 동작하지 않음');
+    assertClean(r); await r.ctx.close();
+  });
+
+  await test('(UI) 마스킹 완전 제거: 👁️·•••• 없음, 목록에 "1. 실제비밀번호" / "실제비밀번호"가 그대로 보임, 콘솔에는 비밀번호 출력 없음', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3), autofill_dry_run: true, autofill_auto_on: true }) });
+    await r.goto(url('kio.ac', 'kio'));
+    await r.page.waitForFunction(function () { return getComputedStyle(document.getElementById('pw')).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab');
+    const info = await r.page.evaluate(function () {
+      var root = window.__shadows[0];
+      return { eyes: root.querySelectorAll('.eye').length, html: root.querySelector('.panel').textContent, autoRows: Array.prototype.map.call(root.querySelectorAll('.list-auto .item'), function (i) { return i.textContent; }), pickTitles: Array.prototype.map.call(root.querySelectorAll('.pick'), function (b) { return b.title; }) };
+    });
+    eq(info.eyes, 0, '👁️ 버튼이 남아 있음'); assert(info.html.indexOf('👁') === -1 && info.html.indexOf('•') === -1, '마스킹/👁️ 글자가 남아 있음');
+    SECRETS3.forEach(function (x, i) { assert(info.autoRows[i].indexOf((i + 1) + '.' + x) !== -1, '자동 입력 줄에 "번호.비밀번호"가 보이지 않음: ' + info.autoRows[i]); });
+    eq(JSON.stringify(await picks(r, 'sel')), JSON.stringify(SECRETS3), '선택 입력 목록 표시');
+    assert(info.pickTitles.every(function (x) { return x.indexOf('DUMMY') === -1; }), '툴팁에 비밀번호가 들어 있음');
+    assertClean(r); await r.ctx.close();   // 콘솔/알림창/요청에 비밀번호가 없음을 확인
+  });
+
+  for (const theme of ['light', 'dark']) {
+    await test('(UI) 높이 통일 [' + theme + ']: "비밀번호" 입력칸(추가·수정)과 "추가"/"저장" 버튼이 같은 --control-height(37px) + border-box, 높이 픽셀까지 동일', async function () {
+      const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3), autofill_theme: theme }) });
+      await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+      await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+      await ui.click(r, '.fab');
+      const measure = function () {
+        return r.page.evaluate(function () {
+          var root = window.__shadows[0];
+          function m(sel) { var e = root.querySelector(sel), c = getComputedStyle(e), b = e.getBoundingClientRect(); return { h: b.height, box: c.boxSizing, ch: c.height }; }
+          return { variable: getComputedStyle(root.querySelector('.wrap')).getPropertyValue('--control-height').trim(), autoIn: m('.auto-secret'), autoBtn: m('.auto-add'), selIn: m('.sel-secret'), selBtn: m('.sel-add'), edit: root.querySelector('.e-secret') ? { input: m('.e-secret'), save: m('.e-save'), cancel: m('.e-cancel') } : null, icon: m('.edit'), pick: m('.pick') };
+        });
+      };
+      const a = await measure();
+      eq(a.variable, '37px', '--control-height 값');
+      [['autoIn', 'autoBtn'], ['selIn', 'selBtn']].forEach(function (pair) {
+        eq(a[pair[0]].h, a[pair[1]].h, pair[0] + ' 와 ' + pair[1] + ' 높이가 다름'); eq(a[pair[0]].h, 37, pair[0] + ' 높이'); eq(a[pair[0]].box, 'border-box', pair[0] + ' box-sizing'); eq(a[pair[1]].box, 'border-box', pair[1] + ' box-sizing');
+      });
+      eq(a.icon.h, 37, '아이콘 버튼 높이'); assert(a.pick.h >= 37, '비밀번호 버튼 높이: ' + a.pick.h);
+      await ui.click(r, '.list-auto .edit', 0);
+      const e = (await measure()).edit;
+      eq(e.input.h, e.save.h, '수정 입력칸과 저장 버튼 높이가 다름'); eq(e.input.h, e.cancel.h, '수정 입력칸과 취소 버튼 높이가 다름'); eq(e.input.h, 37, '수정 입력칸 높이'); eq(e.input.box, 'border-box', '수정 입력칸 box-sizing');
+      assertClean(r); await r.ctx.close();
+    });
+  }
 
   await test('(UI) 호환성: 별명/label 포함·id 없음·글자만 저장·깨진 데이터가 있어도 오류 없이 비밀번호만 불러오고, 저장하면 {id, secret} 구조로 정리', async function () {
     const legacy = [{ id: 'x1', name: '기본비번1', secret: DUMMY }, { id: 'x2', label: '구버전', secret: DUMMY2 }, { secret: 'DUMMY_TEST_PW_3' }, 'DUMMY_TEST_PW_4', { id: 5, secret: 7 }, null, { id: 'bad' }, 42, { id: 'e', secret: '' }];
@@ -486,7 +640,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
     await ui.click(r, '.fab');
     for (const kind of ['auto', 'sel']) {
-      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK, MASK]), kind + ' 목록에서 읽은 개수/표시');
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([DUMMY, DUMMY2, 'DUMMY_TEST_PW_3', 'DUMMY_TEST_PW_4']), kind + ' 목록에서 읽은 비밀번호(별명/label 제외)');
     }
     const shown = await ui.all(r);
     assert(['기본비번1', '구버전'].every(function (x) { return shown.indexOf(x) === -1; }), '예전 별명이 화면에 나옴');
@@ -593,12 +747,12 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assert((await ui.text(r, '.status')).indexOf('1번 → 2번 → 3번') !== -1, '패널에 예정 순서가 없음');
     assertClean(r); await r.ctx.close();
   });
-  await test('(순차) 순서를 ▲▼ 로 바꾼 뒤 자동 실행을 켜면 바뀐 순서(2번째→3번째→1번째 항목)대로 시도', async function () {
+  await test('(순차) 순서를 드래그로 바꾼 뒤 자동 실행을 켜면 바뀐 순서(2번째→3번째→1번째 항목)대로 시도', async function () {
     const r = await openPage(browser, { store: autoStore('kio.ac') });
     await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
     await r.page.waitForSelector('#pw');
     await ui.click(r, '.fab');
-    await ui.click(r, '.list-auto .down', 0); await ui.click(r, '.list-auto .up', 2);   // [2,3,1]
+    await dnd(r, 0, 2, 'after');                                                          // 드래그로 [2,3,1]
     await ui.click(r, '.a-auto');                                                          // 자동 실행 ON → 지금 바로 시작
     await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 12000 });
     await sleep(3000);
@@ -657,7 +811,6 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       eq(st.accepted, DUMMY2, '프레임워크가 값을 인정하지 않음');
       eq(st.submits, 1, '확인 버튼 클릭이 1회가 아님'); eq(st.wrong, 0, '잘못된 버튼 클릭');
       assert(st.input >= 1 && st.change >= 1, 'input/change 이벤트 없음');
-      assert((await ui.all(r)).indexOf(DUMMY2) === -1, '패널에 비밀번호가 보임');
       assertClean(r); await r.ctx.close();
     });
   }
@@ -701,20 +854,18 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   });
 
   // ============ ▲▼ ✏️ 🗑️ 👁️ : 입력이 실행되면 안 됨 ============
-  await test('(UI) ▲ ▼ 👁️ ✏️ 🗑️ 버튼을 눌러도 비밀번호가 입력/제출되지 않음 (이벤트 번짐 방지)', async function () {
+  await test('(UI) ✏️ 🗑️ 버튼과 드래그 앤 드롭은 비밀번호를 입력/제출하지 않음 (이벤트 번짐 방지)', async function () {
     const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3) }) });
     await r.goto(url('kio.ac', 'kio', 'delay=300'));
     await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
     await ui.click(r, '.fab');
-    await ui.click(r, '.list-auto .down', 0); await ui.click(r, '.list-auto .up', 1);
-    await ui.click(r, '.list-auto .eye', 0);
+    await dnd(r, 0, 2, 'after');
     await ui.click(r, '.list-auto .edit', 0); await ui.click(r, '.e-cancel');
     await ui.click(r, '.list-auto .del', 0);
-    await ui.click(r, '.list-sel .eye', 0);
     await ui.click(r, '.list-sel .edit', 0); await ui.click(r, '.e-save');
     await ui.click(r, '.list-sel .del', 0);
     await sleep(1500);
-    eq(await val(r), '', '보조 버튼을 눌렀는데 입력창에 입력됨'); eq((await t(r)).submits, 0, '보조 버튼을 눌렀는데 제출됨'); eq((await t(r)).input, 0, '입력 이벤트 발생');
+    eq(await val(r), '', '보조 동작을 했는데 입력창에 입력됨'); eq((await t(r)).submits, 0, '보조 동작을 했는데 제출됨'); eq((await t(r)).input, 0, '입력 이벤트 발생');
     eq((await secretsOf(r, 'auto')).length, 2, '삭제 동작'); eq((await secretsOf(r, 'sel')).length, 2, '삭제 동작');
     assertClean(r); await r.ctx.close();
   });
@@ -798,7 +949,6 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
       await ui.click(r, '.fab');
       await ui.click(r, '.list-sel .edit', 0);      // 수정 칸도 검사 대상에 포함
-      await ui.click(r, '.list-auto .eye', 0);      // 펼친 비밀번호도 검사 대상에 포함
       const info = await r.page.evaluate(function () {
         var root = window.__shadows[0], panel = root.querySelector('.panel'), wrap = root.querySelector('.wrap');
         function fs(sel, idx) { return getComputedStyle(root.querySelectorAll(sel)[idx || 0]).fontSize; }
@@ -811,7 +961,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
         return {
           variable: getComputedStyle(wrap).getPropertyValue('--ui-font-size').trim(), sizes: sizes, details: details,
           addInput: fs('.auto-secret'), addBtn: fs('.auto-add'),
-          samples: { toggle: fs('.toggle-auto'), clip: fs('.clip'), pick: fs('.pick'), num: fs('.num'), head: fs('.title'), theme: fs('.theme'), icon: fs('.eye'), edit: fs('.e-secret'), status: fs('.status'), label: fs('label.sw span'), selInput: fs('.sel-secret') },
+          samples: { toggle: fs('.toggle-auto'), clip: fs('.clip'), pick: fs('.pick'), num: fs('.num'), head: fs('.title'), theme: fs('.theme'), icon: fs('.edit'), grip: fs('.grip'), edit: fs('.e-secret'), status: fs('.status'), label: fs('label.sw span'), selInput: fs('.sel-secret') },
           panelW: pr.width, panelRight: pr.right, fabRight: fr.right, overflowY: getComputedStyle(panel).overflowY, maxH: getComputedStyle(panel).maxHeight,
           rightGap: window.innerWidth - host.right, bottomGap: window.innerHeight - host.bottom, theme: wrap.getAttribute('data-theme'),
           rowsFit: Array.prototype.every.call(root.querySelectorAll('.row'), function (row) { return row.scrollWidth <= row.clientWidth + 1; }),
@@ -830,23 +980,22 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       assertClean(r); await r.ctx.close();
     });
   }
-  await test('(UI) 항목이 많아도(자동 20 + 선택 20) 패널은 화면 안에 머물고 안에서 스크롤됨, 줄이 폭을 넘치지 않음, 펼친 긴 비밀번호는 줄바꿈', async function () {
+  await test('(UI) 항목이 많아도(자동 20 + 선택 20) 패널은 화면 안에 머물고 안에서 스크롤됨, 줄이 폭을 넘치지 않음, 긴 비밀번호는 줄바꿈되어 전부 보임', async function () {
     const many = []; for (let i = 1; i <= 20; i++) { many.push({ id: 'm' + i, secret: DUMMY + '_' + 'x'.repeat(30) + i }); }
     const st0 = { autofill_dry_run: false, autofill_auto_on: false, autofill_saved_list: many }; st0['autofill_auto_list:kio.ac'] = many;
     const r = await openPage(browser, { store: st0, viewport: { width: 400, height: 600 } });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
-    await ui.click(r, '.list-sel .eye', 0); await ui.click(r, '.list-auto .eye', 0);   // 긴 비밀번호 펼치기
     const info = await r.page.evaluate(function () {
       var root = window.__shadows[0], p = root.querySelector('.panel'), b = p.getBoundingClientRect();
       var rows = Array.prototype.map.call(root.querySelectorAll('.row'), function (row) { return row.scrollWidth <= row.clientWidth + 1; });
-      var longPick = root.querySelector('.list-sel .pick.revealed');
+      var longPick = root.querySelector('.list-sel .pick');
       return { top: b.top, left: b.left, right: b.right, vw: window.innerWidth, scrollable: p.scrollHeight > p.clientHeight, rowsFit: rows.every(Boolean), horiz: p.scrollWidth <= p.clientWidth + 1, wraps: longPick.scrollHeight > 40, fullText: longPick.textContent.length };
     });
     assert(info.top >= 0 && info.left >= 0 && info.right <= info.vw, '패널이 화면 밖으로 나감');
     eq(info.scrollable, true, '항목이 많은데 패널 안에서 스크롤되지 않음'); eq(info.rowsFit, true, '항목 줄이 패널 폭을 넘침'); eq(info.horiz, true, '가로로 넘침');
-    eq(info.wraps, true, '펼친 긴 비밀번호가 줄바꿈되지 않음'); assert(info.fullText > 40, '긴 비밀번호가 전부 표시되지 않음');
+    eq(info.wraps, true, '긴 비밀번호가 줄바꿈되지 않음'); assert(info.fullText > 40, '긴 비밀번호가 전부 표시되지 않음');
     assertClean(r); await r.ctx.close();
   });
   await test('(UI) 미니멀: 긴 안내문/설명(.hint)·배지가 없고, 빈 패널의 글자 수가 적음', async function () {
@@ -923,7 +1072,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   const CONTRAST = function () {
     function lum(c) { var m = c.match(/[\d.]+/g).map(Number).slice(0, 3).map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; }
     var root = window.__shadows[0]; var out = {};
-    [['panel', '.panel', '.panel'], ['status', '.status', '.status'], ['pick', '.pick', '.pick'], ['btn', '.add', '.add'], ['icon', '.icon', '.icon'], ['clip', '.clip', '.clip'], ['revealed', '.pick.revealed', '.pick.revealed'], ['theme', '.theme', '.theme'], ['close', '.close', '.close'], ['input', '.auto-secret', '.auto-secret'], ['toggle', '.toggle-auto', '.panel'], ['empty', '.empty', '.panel']].forEach(function (p) {
+    [['panel', '.panel', '.panel'], ['status', '.status', '.status'], ['pick', '.pick', '.pick'], ['btn', '.add', '.add'], ['icon', '.icon', '.icon'], ['clip', '.clip', '.clip'], ['theme', '.theme', '.theme'], ['close', '.close', '.close'], ['input', '.auto-secret', '.auto-secret'], ['toggle', '.toggle-auto', '.panel'], ['empty', '.empty', '.panel']].forEach(function (p) {
       var fg = lum(getComputedStyle(root.querySelector(p[1])).color), bg = lum(getComputedStyle(root.querySelector(p[2])).backgroundColor);
       var hi = Math.max(fg, bg), lo = Math.min(fg, bg); out[p[0]] = (hi + 0.05) / (lo + 0.05);
     });
@@ -934,7 +1083,6 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
-    await ui.click(r, '.list-sel .eye', 0);   // 비밀번호 줄(.secret-line)도 대비 검사에 포함
     eq(await r.page.evaluate(function () { return window.__shadows[0].querySelector('.wrap').getAttribute('data-theme'); }), 'light', '기본 테마');
     eq(await ui.text(r, '.theme'), '☀️ 라이트', '라이트 버튼 글자');
     eq(await ui.css(r, '.panel', 'backgroundColor'), 'rgb(255, 255, 255)', '라이트 배경색');

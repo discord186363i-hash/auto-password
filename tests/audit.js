@@ -129,7 +129,7 @@ function runAudit(src, filePath, opts) {
 
   // 7-2) UI 안전성: 닫힌 Shadow DOM 사용, 패널의 비밀번호 칸은 type=password
   add('패널이 닫힌 Shadow DOM 사용', /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/.test(body), '', '사이트 디자인/스크립트가 패널과 섞이거나 입력값을 훔쳐보지 못하는지 확인');
-  add('패널 비밀번호 입력칸은 가려서 표시', (body.match(/makeInput\('password'/g) || []).length >= 2 && !/makeInput\('text',\s*'[^']*비밀번호/.test(body), '', '패널에서 비밀번호를 칠 때 화면에 글자가 그대로 보이지 않는지 확인');
+  add('패널 입력칸은 type="text" (입력 글자가 그대로 보임) + 자동완성·맞춤법 끔', (body.match(/makeInput\('text', '비밀번호'/g) || []).length === 2 && !/makeInput\('password'/.test(body) && /setAttribute\('autocomplete', 'off'\)/.test(body) && /setAttribute\('spellcheck', 'false'\)/.test(body), '', '비밀번호를 칠 때 글자를 바로 보며 오타 없이 넣을 수 있는지 확인');
 
   // 7-3) 외부 폰트/CSS 주소 없음, 폰트 선언과 대체 글꼴
   add('CSS url() / @import 0건 (외부 폰트·CDN 없음)', !/url\s*\(/i.test(body) && !/@import/i.test(body), '', '폰트나 이미지를 인터넷에서 불러오는 코드가 없는지 확인');
@@ -155,17 +155,36 @@ function runAudit(src, filePath, opts) {
   add('패널 CSS 의 모든 font-size 가 var(--ui-font-size) 사용', cssLines.length > 5 && notVar.length === 0, cssLines.length + '곳 점검, 다른 값 ' + notVar.length + '곳', '제목·버튼·입력창 등의 글씨 크기가 제각각이지 않은지 확인');
 
   // 7-7) 별명 제거: 별명 입력칸/별명 상수 없음, 모든 패널 입력칸은 비밀번호(가림)
-  add('별명 입력칸 없음 (글자 입력칸 0개)', !/makeInput\('text'/.test(body) && !/NAME_MAX_LENGTH/.test(body) && !/nameInput/.test(body), '', '별명 없이 비밀번호 1칸만 입력하는 구조인지 확인');
+  add('별명 입력칸 없음 (입력칸은 비밀번호용뿐)', (body.match(/(?<!function )makeInput\(/g) || []).length === 2 && !/NAME_MAX_LENGTH/.test(body) && !/nameInput/.test(body), '', '별명 없이 비밀번호 1칸만 입력하는 구조인지 확인');
 
   // 7-8) 동작 안전: 이벤트 번짐 방지, 섹션 상태 저장, 순차 자동 입력은 "목록 개수만큼만"
   add('아이콘/수정 버튼 이벤트 번짐 방지(stopPropagation)', (body.match(/stopPropagation\(\)/g) || []).length >= 4, (body.match(/stopPropagation\(\)/g) || []).length + '곳', '▲▼ 👁️ ✏️ 🗑️ 를 눌러도 비밀번호가 입력되지 않는지 확인');
   add('섹션 접기/펼치기 상태를 GM_setValue 로 저장', /function setSectionOpen\(key, open\)\s*\{\s*GM_setValue\(key, open\);/.test(body), '', '접고 펼친 상태가 다음 접속 때도 유지되는지 확인');
-  add('순서 변경(▲▼) 즉시 저장', /function moveItem[\s\S]*?saveAutoList\(list\);/.test(body), '', '바꾼 순서가 바로 저장되는지 확인');
   add('순차 입력: 마지막 번호에서 반드시 멈춤', /if \(i \+ 1 >= total\)\s*\{[\s\S]{0,260}?return;/.test(body) && /const total = list\.length;/.test(body), '', '등록된 개수보다 많이 시도하지 않고 멈추는지(무한 반복 방지) 확인');
   add('순차 입력: 제출 "전에" 진행 기록(sessionStorage) 저장', /writeSeqProgress\(i \+ 1\);[\s\S]{0,200}fillInput\(el, list\[i\]\.secret\)/.test(body) && /sessionStorage\.setItem\(seqKey\(\)/.test(body), '', '새로고침돼도 같은 번호를 반복하지 않는지 확인');
   const wait = (body.match(/const SEQ_WAIT_MS = (\d+)/) || [])[1];
   add('순차 입력 대기 시간 1.2~1.5초', Number(wait) >= 1200 && Number(wait) <= 1500, wait + 'ms', '제출 뒤 입력창이 사라졌는지 확인하기 전 기다리는 시간');
   add('비밀번호 입력 호출 2곳뿐 (순차 입력 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 2, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
+
+  // 7-9) 높이 통일: 입력칸과 [추가]/[저장] 버튼이 같은 --control-height + border-box 를 사용
+  const cssRule = function (re) { return (body.split('\n').filter(function (l) { return re.test(l); })[0]) || ''; };
+  const inputRule = cssRule(/input\[type="text"\] \{/);
+  const btnRule = cssRule(/button\.btn, button\.icon \{/);
+  const heightDefs = body.match(/--control-height:\s*(\d+)px/g) || [];
+  add('--control-height 가 한 곳에서 37px 로 정의', heightDefs.length === 1 && /37px/.test(heightDefs[0]), heightDefs.join(','), '입력칸과 버튼이 공유할 높이 값이 하나인지(기존 [추가] 버튼 높이 37px) 확인');
+  add('입력칸·버튼이 height: var(--control-height) + box-sizing: border-box 공유', [inputRule, btnRule].every(function (r) { return /height: var\(--control-height\)/.test(r) && /box-sizing: border-box/.test(r); }), '', '"비밀번호" 입력칸과 "추가" 버튼의 높이가 픽셀 단위로 같아지는지 확인');
+
+  // 7-10) 마스킹/👁️ 완전 제거
+  add('마스킹(••••)·👁️·revealed 코드 0건', !/••|👁|MASK_TEXT|revealed|secret-line/.test(body), '', '비밀번호를 가리는 기능이 완전히 없어졌는지 확인');
+
+  // 7-11) 드래그 앤 드롭: ▲▼ 버튼 없음, 이벤트 4종, 수정 중 끔, 직후 클릭 차단, 끌 때 비밀번호 미포함
+  add('▲/▼ 순서 이동 버튼 없음', !/makeIconButton\('[▲▼]'/.test(body) && !/\bmoveItem\b/.test(body), '', '순서 변경이 드래그 앤 드롭으로만 되는지 확인');
+  add('드래그 이벤트 연결 (dragstart / dragover / drop / dragend)', ['dragstart', 'dragover', 'drop', "dragend"].every(function (n) { return new RegExp("addEventListener\\('" + n + "'").test(body); }), '', '끌어다 놓기에 필요한 이벤트가 모두 있는지 확인');
+  add('순서 바꾼 뒤 즉시 저장(reorderItem → saveAutoList)', /function reorderItem[\s\S]*?saveAutoList\(list\);\s*return true;/.test(body), '', '놓는 순간 바뀐 순서가 저장되는지 확인');
+  add('수정 중에는 draggable=false', /row\.setAttribute\('draggable', 'false'\)/.test(body) && /const canDrag = kind === 'auto' && editingId === null;/.test(body), '', '수정 중 입력칸 글자를 마우스로 선택할 수 있는지 확인');
+  add('드래그 직후 클릭 무시', /DRAG_CLICK_BLOCK_MS/.test(body) && /Date\.now\(\) - lastDragEndAt < DRAG_CLICK_BLOCK_MS/.test(body), '', '끌어서 놓은 직후 비밀번호가 실수로 입력되지 않는지 확인');
+  add('끌 때 전달하는 글자에 비밀번호 미포함', /setData\('text\/plain', 'autofill-item'\)/.test(body) && !/setData\([^)]*secret/.test(body), '', '다른 곳에 끌어다 놓아도 비밀번호가 새지 않는지 확인');
+  add('grab/grabbing 커서 + 드래그 표시 스타일', /cursor: grab;/.test(body) && /\.item\.dragging \{ opacity: \.45; cursor: grabbing; \}/.test(body) && /\.item\.drop-before/.test(body) && /\.item\.drop-after/.test(body), '', '끌 수 있음/끄는 중/놓을 자리가 눈에 보이는지 확인');
 
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
