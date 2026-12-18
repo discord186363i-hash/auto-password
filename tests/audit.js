@@ -127,6 +127,10 @@ function runAudit(src, filePath, opts) {
   const hard = setCalls.filter(function (c) { return /,\s*(['"`])(?!\1)[\s\S]+?\1/.test(c); });
   add('비밀번호 하드코딩 없음 (GM_setValue)', hard.length === 0, setCalls.length + '개 호출 점검', '저장하는 값이 코드에 박혀 있지 않고 사용자 입력/불리언인지 확인');
 
+  // 7-2) UI 안전성: 닫힌 Shadow DOM 사용, 패널의 비밀번호 칸은 type=password
+  add('패널이 닫힌 Shadow DOM 사용', /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/.test(body), '', '사이트 디자인/스크립트가 패널과 섞이거나 입력값을 훔쳐보지 못하는지 확인');
+  add('패널 비밀번호 입력칸은 가려서 표시', (body.match(/makeInput\('password'/g) || []).length >= 2 && !/makeInput\('text',\s*'[^']*비밀번호/.test(body), '', '패널에서 비밀번호를 칠 때 화면에 글자가 그대로 보이지 않는지 확인');
+
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
   const missing = [];

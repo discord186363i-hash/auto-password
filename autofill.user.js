@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         자동 비밀번호 입력 (kio.ac / transfer.it / workupload.com / mypikpak.com)
 // @namespace    local.auto-password
-// @version      1.0.0
-// @description  지정된 4개 사이트의 비밀번호 입력창에 저장된 비밀번호를 자동으로 입력합니다. 외부 통신 없음.
+// @version      2.0.0
+// @description  지정된 4개 사이트에서 왼쪽 하단 🔑 패널로 비밀번호를 자동/선택 입력합니다. 외부 통신 없음.
 // @match        https://kio.ac/*
 // @match        https://transfer.it/*
 // @match        https://workupload.com/*
@@ -17,12 +17,15 @@
 // ─────────────────────────────────────────────────────────────
 // 이 스크립트가 하는 일 (요약)
 //  1) 허용된 4개 사이트인지 한 번 더 확인합니다. (아니면 아무것도 안 하고 종료)
-//  2) 템퍼몽키 메뉴에 "비밀번호 설정 / 삭제 / 테스트 모드 전환" 3개를 등록합니다.
-//  3) 비밀번호 입력창을 찾습니다. 늦게 나타나는 입력창은 MutationObserver 로 기다립니다.
-//  4) 테스트 모드(기본값 ON): 초록 테두리 + 콘솔 로그만 남기고 아무것도 입력하지 않습니다.
-//     일반 모드(OFF): 비밀번호를 입력하고 제출 버튼을 딱 1번 누릅니다.
+//  2) 화면 왼쪽 하단에 🔑 아이콘을 띄웁니다. (Shadow DOM 으로 사이트 디자인과 완전히 분리)
+//     누르면 패널이 열립니다.
+//       [구역 A] 자동 입력 ON/OFF + 이 사이트 전용 비밀번호 저장
+//       [구역 B] 자주 쓰는 비밀번호 목록 (별명 버튼을 누르면 즉시 입력 + 확인 버튼 클릭)
+//       [하단]  테스트 모드(기본 ON): 초록 테두리만 표시하고 입력/제출은 하지 않음
+//  3) 비밀번호 입력창이 늦게 나타나도 MutationObserver 로 기다렸다가 찾습니다.
 //  ※ 비밀번호는 코드에 적혀 있지 않고, 브라우저 내부 저장소(GM_setValue)에만 저장됩니다.
-//  ※ 비밀번호는 콘솔 로그/알림창에 절대 출력하지 않습니다.
+//  ※ 비밀번호는 콘솔 로그/패널 화면에 절대 출력하지 않습니다. (버튼에는 별명만 표시)
+//  ※ 외부로 데이터를 보내는 기능은 하나도 쓰지 않습니다.
 // ─────────────────────────────────────────────────────────────
 
 (function () {
@@ -62,14 +65,20 @@
   };
 
   // 브라우저 내부 저장소에 쓰는 이름표(키)입니다.
-  const KEY_PASSWORD_PREFIX = 'autofill_password:'; // 사이트별 비밀번호 (뒤에 사이트 주소가 붙음)
-  const KEY_DRY_RUN = 'autofill_dry_run';   // 테스트 모드 ON/OFF (저장된 값이 없으면 ON)
+  const KEY_PASSWORD_PREFIX = 'autofill_password:'; // 사이트별 자동 입력 비밀번호 (뒤에 사이트 주소가 붙음)
+  const KEY_DRY_RUN = 'autofill_dry_run';           // 테스트 모드 ON/OFF (저장된 값이 없으면 ON)
+  const KEY_AUTO_ON = 'autofill_auto_on';           // 자동 입력 ON/OFF (저장된 값이 없으면 OFF)
+  const KEY_LIST = 'autofill_saved_list';           // 선택 입력용 비밀번호 목록 (별명 + 비밀번호)
 
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
   const SUBMIT_DELAY_MS = 300;           // 입력 후 제출 버튼을 누르기 전 기다리는 시간(0.3초)
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
-  const RETRY_GUARD_MS = 30000;          // 같은 주소에서 30초 안에 다시 자동 입력하지 않음
+  const RETRY_GUARD_MS = 30000;          // 같은 주소에서 30초 안에 다시 "자동" 입력하지 않음
   const GUARD_KEY_PREFIX = 'autofill_guard:'; // 새로고침 반복 입력 방지용 표시 이름
+  // 아래 3개는 선택 입력 목록의 안전한 입력 길이 제한입니다.
+  const LIST_MAX_ITEMS = 20;             // 선택 입력 목록에 넣을 수 있는 최대 개수
+  const NAME_MAX_LENGTH = 20;            // 별명 최대 글자 수
+  const SECRET_MAX_LENGTH = 200;         // 비밀번호 최대 글자 수
 
   // ===== 1. 도메인 검사 =====
 
@@ -87,11 +96,15 @@
 
   // ===== 2. 상태 변수 =====
 
-  let finished = false;       // true 가 되면 더 이상 아무것도 하지 않음 (1회 실행 안전장치)
+  // 아래 변수들은 스크립트가 지금 무슨 상태인지 기억하는 메모장입니다.
+  let autoDone = false;       // true 면 "자동 입력 감시"는 이번 라운드에서 끝났다는 뜻 (1회 실행 안전장치)
   let observer = null;        // 화면 변화를 지켜보는 감시자(MutationObserver)
   let scanTimer = null;       // 너무 자주 검사하지 않도록 쓰는 타이머
   let watchTimer = null;      // 감시 제한 시간 타이머
-  const processed = new WeakSet(); // 이미 처리한 입력창 목록
+  let manualBusy = false;     // 선택 입력 처리 중이면 true (연타로 두 번 실행되는 것을 막음)
+  const processed = new WeakSet(); // 이미 "실제 입력"까지 끝낸 입력창 목록
+  const highlighted = [];     // 초록 테두리를 표시한 입력창 목록 (테스트 모드를 끌 때 원래대로 돌리기 위함)
+  let ui = null;              // 패널 화면 요소 모음 (buildUi 가 채움)
 
   // ===== 3. 로그 / 표시 도우미 =====
 
@@ -112,9 +125,24 @@
   function highlightInput(el) {
     el.style.setProperty('border', '3px solid #00c853', 'important');
     el.style.setProperty('outline', '2px solid #00c853', 'important');
+    if (highlighted.indexOf(el) === -1) { highlighted.push(el); }
   }
 
-  // ===== 4. 저장소(메뉴) 관련 =====
+  // 테스트 모드를 끄면 표시했던 초록 테두리를 모두 지웁니다.
+  function clearHighlights() {
+    while (highlighted.length > 0) {
+      const el = highlighted.pop();
+      el.style.removeProperty('border');
+      el.style.removeProperty('outline');
+    }
+  }
+
+  // 패널 맨 위 "상태 줄"에 안내 문구를 보여 줍니다. (비밀번호는 절대 넣지 않음)
+  function setStatus(message) {
+    if (ui) { ui.status.textContent = message; }
+  }
+
+  // ===== 4. 저장소 관련 =====
 
   // 지금 사이트 전용 비밀번호 저장 이름표를 만듭니다. (예: autofill_password:kio.ac)
   function passwordKey() {
@@ -131,41 +159,30 @@
     return GM_getValue(KEY_DRY_RUN, true) !== false;
   }
 
-  // 메뉴 "비밀번호 설정/변경": 입력창을 띄워 비밀번호를 받아 브라우저 내부에만 저장합니다.
-  function setPasswordFromMenu() {
-    const typed = window.prompt(location.hostname + ' 에서 쓸 비밀번호를 입력하세요. (이 사이트 전용, 이 브라우저 안에만 저장됩니다)');
-    if (typed === null) { return; }          // 취소를 누르면 아무것도 바꾸지 않음
-    if (typed === '') {
-      window.alert('빈 비밀번호는 저장할 수 없습니다.');
-      return;
-    }
-    GM_setValue(passwordKey(), typed);
-    window.alert('비밀번호를 저장했습니다.');
+  // 자동 입력이 켜져 있는지 확인합니다. (저장된 값이 없으면 OFF)
+  function isAutoOn() {
+    return GM_getValue(KEY_AUTO_ON, false) === true;
   }
 
-  // 메뉴 "비밀번호 삭제": 저장된 비밀번호를 지웁니다.
-  function clearPasswordFromMenu() {
-    GM_setValue(passwordKey(), '');
-    window.alert(location.hostname + ' 의 저장된 비밀번호를 삭제했습니다.');
+  // 이 사이트 전용 비밀번호가 저장돼 있는지만 확인합니다. (값 자체는 꺼내 보여 주지 않음)
+  function hasSavedPassword() {
+    return !!GM_getValue(passwordKey(), '');
   }
 
-  // 메뉴 "테스트 모드 ON/OFF 전환": 현재 상태를 반대로 바꿉니다.
-  function toggleDryRunFromMenu() {
-    const next = !isDryRun();
-    GM_setValue(KEY_DRY_RUN, next);
-    window.alert('테스트 모드를 ' + (next ? 'ON' : 'OFF') + ' 으로 바꿨습니다. 페이지를 새로고침하면 적용됩니다.');
-  }
-
-  // 템퍼몽키 아이콘 메뉴에 3개 항목을 등록합니다.
-  function registerMenus() {
-    GM_registerMenuCommand('비밀번호 설정/변경 (' + location.hostname + ')', setPasswordFromMenu);
-    GM_registerMenuCommand('비밀번호 삭제 (' + location.hostname + ')', clearPasswordFromMenu);
-    GM_registerMenuCommand('테스트 모드 ON/OFF 전환 (현재: ' + (isDryRun() ? 'ON' : 'OFF') + ')', toggleDryRunFromMenu);
+  // 선택 입력용 비밀번호 목록을 꺼냅니다. 형태가 이상하면 빈 목록으로 취급합니다.
+  function getList() {
+    // 저장소에서 꺼냅니다. (없으면 빈 목록)
+    const raw = GM_getValue(KEY_LIST, []);
+    if (!Array.isArray(raw)) { return []; }
+    // 형태가 올바른 항목만 남깁니다.
+    return raw.filter(function (item) {
+      return item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.secret === 'string';
+    });
   }
 
   // ===== 5. 새로고침 반복 입력 방지 =====
 
-  // 같은 주소에서 방금(30초 안에) 이미 입력했는지 확인합니다.
+  // 같은 주소에서 방금(30초 안에) 이미 "자동" 입력했는지 확인합니다.
   // 비밀번호가 틀려서 페이지가 새로고침되어도 계속 재시도하지 않게 막는 장치입니다.
   function recentlyFilled() {
     try {
@@ -210,17 +227,20 @@
     return false;
   }
 
-  // 입력창이 지금 사용 가능한 상태인지 확인합니다. (비활성/읽기전용/이미 처리됨/로그인 폼 제외)
-  function isUsable(el) {
-    return !el.disabled && !el.readOnly && !processed.has(el) && isVisible(el) && !looksLikeAccountForm(el);
+  // 입력창이 지금 사용 가능한 상태인지 확인합니다. (비활성/읽기전용/로그인 폼 제외)
+  // skipProcessed 가 true 면 "이미 입력을 끝낸 입력창"도 제외합니다. (자동 입력용)
+  function isUsable(el, skipProcessed) {
+    if (skipProcessed && processed.has(el)) { return false; }
+    return !el.disabled && !el.readOnly && isVisible(el) && !looksLikeAccountForm(el);
   }
 
   // 페이지에서 사용 가능한 첫 번째 비밀번호 입력창을 찾습니다. 없으면 null.
-  function findPasswordInput() {
-    // type="password" 인 모든 입력창을 모은 뒤, 사용 가능한 첫 번째만 고릅니다.
+  function findPasswordInput(skipProcessed) {
+    // 사이트 규칙의 선택자에 맞는 모든 입력창을 모은 뒤, 사용 가능한 첫 번째만 고릅니다.
+    // (document.querySelectorAll 은 우리 패널 안쪽은 보지 못하므로 패널의 칸을 잘못 고를 일이 없습니다)
     const list = document.querySelectorAll(currentRule().inputSelector);
     for (let i = 0; i < list.length; i++) {
-      if (isUsable(list[i])) { return list[i]; }
+      if (isUsable(list[i], skipProcessed)) { return list[i]; }
     }
     return null;
   }
@@ -296,6 +316,7 @@
         log('제출 버튼이 없어 form 제출을 실행했습니다.');
       } else {
         log('제출 버튼을 찾지 못했습니다. 직접 눌러 주세요.');
+        setStatus('확인 버튼을 찾지 못했어요. 직접 눌러 주세요.');
       }
       return;
     }
@@ -305,27 +326,28 @@
         setTimeout(function () { trySubmit(input, attempt + 1); }, SUBMIT_DELAY_MS);
       } else {
         log('제출 버튼이 계속 비활성이라 누르지 않았습니다.');
+        setStatus('확인 버튼이 비활성이라 누르지 못했어요.');
       }
       return;
     }
     button.click(); // 사람이 누른 것과 같은 클릭 (딱 1번)
     log('제출 버튼을 눌렀습니다.');
+    setStatus('입력하고 확인 버튼을 눌렀어요.');
   }
 
-  // ===== 8. 감시 종료 / 입력창 처리 =====
+  // ===== 8. 자동 입력 (구역 A) =====
 
-  // 모든 감시를 멈추고 "이 페이지에서는 끝났다" 고 표시합니다. (1회 실행 보장)
-  function finish() {
-    finished = true;
+  // 자동 입력 감시를 멈춥니다. (타이머와 감시자 정리)
+  function stopWatching() {
+    autoDone = true;
     if (observer) { observer.disconnect(); observer = null; }
     if (scanTimer !== null) { clearTimeout(scanTimer); scanTimer = null; }
     if (watchTimer !== null) { clearTimeout(watchTimer); watchTimer = null; }
   }
 
-  // 찾아낸 비밀번호 입력창 하나를 처리합니다. (테스트 모드면 표시만, 일반 모드면 입력+제출)
-  function handleTarget(el) {
-    finish();            // 가장 먼저 "끝" 표시를 해서 두 번 실행되는 일을 막습니다.
-    processed.add(el);
+  // 자동으로 찾은 비밀번호 입력창 하나를 처리합니다. (테스트 모드면 표시만, 일반 모드면 입력+제출)
+  function handleAutoTarget(el) {
+    stopWatching();      // 가장 먼저 "끝" 표시를 해서 두 번 실행되는 일을 막습니다.
 
     // ── 테스트 모드 ──
     // 테스트 모드: 초록 테두리 + 로그만. 입력도 제출도 하지 않습니다.
@@ -333,21 +355,27 @@
       highlightInput(el);
       log('[테스트 모드] 비밀번호 입력창을 감지했습니다: ' + describeElement(el));
       log('[테스트 모드] 입력과 제출은 하지 않았습니다.');
+      setStatus('테스트 모드: 입력창을 찾아 초록 테두리만 표시했어요.');
       return;
     }
 
     // ── 일반 모드 ──
+    // 자동 입력 스위치가 꺼져 있으면 아무것도 하지 않습니다.
+    if (!isAutoOn()) { return; }
     // 일반 모드: 저장된 비밀번호가 있어야 진행합니다.
     const savedPw = GM_getValue(passwordKey(), '');
     if (!savedPw) {
-      log('저장된 비밀번호가 없습니다. 템퍼몽키 메뉴에서 먼저 설정해 주세요.');
+      log('저장된 비밀번호가 없습니다. 패널의 구역 A 에서 먼저 저장해 주세요.');
+      setStatus('이 사이트 비밀번호가 아직 없어요. 구역 A 에서 저장해 주세요.');
       return;
     }
     if (recentlyFilled()) {
       log('방금 같은 주소에서 이미 입력했으므로 반복하지 않습니다.');
+      setStatus('방금 이미 입력했어요. 다시 하려면 구역 B 버튼을 누르세요.');
       return;
     }
     markFilled();             // 새로고침 반복 입력을 막기 위해 먼저 기록
+    processed.add(el);        // 같은 입력창에 또 자동 입력하지 않도록 기록
     fillInput(el, savedPw);   // 비밀번호 입력 (값은 로그에 남기지 않음)
     log('비밀번호 입력을 완료했습니다: ' + describeElement(el));
     setTimeout(function () { trySubmit(el, 1); }, SUBMIT_DELAY_MS);
@@ -355,28 +383,31 @@
 
   // 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.
   function scanAndHandle() {
-    if (finished) { return; }
-    const target = findPasswordInput();
-    if (target) { handleTarget(target); }
+    if (autoDone) { return; }
+    const target = findPasswordInput(true);
+    if (target) { handleAutoTarget(target); }
   }
 
   // 화면이 여러 번 바뀌어도 0.05초에 한 번만 검사하도록 모아서 실행합니다.
   function scheduleScan() {
-    if (finished || scanTimer !== null) { return; }
+    if (autoDone || scanTimer !== null) { return; }
     scanTimer = setTimeout(function () {
       scanTimer = null;
       scanAndHandle();
     }, 50);
   }
 
-  // ===== 9. 시작 =====
-
-  // 메뉴를 등록하고, 입력창을 바로 찾아보고, 없으면 화면 변화를 지켜봅니다.
-  function start() {
-    registerMenus();   // 1) 메뉴 등록
-    scanAndHandle();   // 2) 입력창이 이미 있으면 바로 처리
-    // 3) 이미 처리했으면 감시할 필요 없음
-    if (finished) { return; }
+  // 자동 입력 감시를 (다시) 시작합니다. 설정이 바뀔 때마다 호출됩니다.
+  // 테스트 모드 ON 이거나 자동 입력 ON 일 때만 감시하고, 둘 다 꺼져 있으면 아무것도 하지 않습니다.
+  function restartWatch() {
+    stopWatching();
+    autoDone = false;
+    if (!isDryRun() && !isAutoOn()) {
+      autoDone = true;
+      return;
+    }
+    scanAndHandle();          // 입력창이 이미 있으면 바로 처리
+    if (autoDone) { return; } // 이미 처리했으면 감시할 필요 없음
     // MutationObserver: 페이지 모양이 바뀔 때마다 알려주는 감시자입니다.
     // (React/Vue 사이트는 입력창을 나중에 그리기 때문에 이 감시가 필요합니다)
     observer = new MutationObserver(scheduleScan);
@@ -388,12 +419,362 @@
     });
     // 사이트별 제한 시간(기본 60초)이 지나도 입력창이 안 나오면 감시를 그만둡니다. (무한 감시 방지)
     watchTimer = setTimeout(function () {
-      if (!finished) {
-        finish();
+      if (!autoDone) {
+        stopWatching();
         log('입력창이 나타나지 않아 감시를 종료했습니다.');
       }
     }, currentRule().watchLimitMs);
   }
 
+  // 구역 A 의 "자동 입력 ON/OFF" 스위치를 바꿉니다.
+  function setAutoOn(on) {
+    // 스위치 상태를 저장하고, 바로 화면 감시를 다시 시작합니다.
+    GM_setValue(KEY_AUTO_ON, on);
+    setStatus(on ? '자동 입력 ON: 비밀번호 창이 뜨면 자동으로 입력해요.' : '자동 입력 OFF');
+    restartWatch();
+  }
+
+  // "테스트 모드" 스위치를 바꿉니다. (패널과 템퍼몽키 메뉴가 함께 사용)
+  function setDryRun(on) {
+    // 테스트 모드 상태를 저장합니다.
+    GM_setValue(KEY_DRY_RUN, on);
+    if (!on) { clearHighlights(); }   // 테스트 모드를 끄면 초록 테두리 제거
+    if (ui) { ui.dryCheck.checked = on; }
+    setStatus(on ? '테스트 모드 ON: 초록 테두리만 표시하고 입력/제출은 안 해요.' : '테스트 모드 OFF: 실제로 입력하고 확인 버튼을 눌러요.');
+    restartWatch();
+  }
+
+  // ===== 9. 선택 입력 (구역 B) =====
+
+  // 사용자가 목록의 버튼을 눌렀을 때: 그 비밀번호를 지금 입력창에 즉시 넣고 확인 버튼까지 누릅니다.
+  function applySelected(secret, label) {
+    // 이미 처리 중이면(연타) 무시합니다. → 한 번 눌러도 입력·제출은 딱 1번만 실행됩니다.
+    if (manualBusy) { return; }
+    // 이 순간 입력창을 새로 찾습니다. (이미 자동 입력한 창도 다시 쓸 수 있도록 processed 는 무시)
+    const el = findPasswordInput(false);
+    // 입력창이 아직 없으면 안내만 하고 아무것도 하지 않습니다.
+    if (!el) {
+      setStatus('비밀번호 입력창을 찾지 못했어요. 비밀번호 창을 먼저 띄워 주세요.');
+      log('선택 입력: 비밀번호 입력창을 찾지 못했습니다.');
+      return;
+    }
+    // 테스트 모드: 초록 테두리만 표시합니다.
+    if (isDryRun()) {
+      highlightInput(el);
+      log('[테스트 모드] 선택 입력: 입력과 제출은 하지 않았습니다.');
+      setStatus('테스트 모드라서 초록 테두리만 표시했어요. (입력/제출 안 함)');
+      return;
+    }
+    // 여기서부터 진짜 입력입니다. 연타 방지 표시를 켭니다.
+    manualBusy = true;
+    // 사용자가 직접 골랐으니 자동 입력 감시는 멈춥니다. (둘이 동시에 입력하는 일 방지)
+    stopWatching();
+    fillInput(el, secret);        // 선택한 비밀번호 입력 (값은 로그에 남기지 않음)
+    log('선택 입력을 완료했습니다: ' + describeElement(el));
+    setStatus('"' + label + '" 입력 완료. 확인 버튼을 누르는 중...');
+    setTimeout(function () { trySubmit(el, 1); }, SUBMIT_DELAY_MS);
+    // 제출 재시도가 끝날 즈음 다시 누를 수 있게 풀어 줍니다.
+    setTimeout(function () { manualBusy = false; }, SUBMIT_DELAY_MS * (SUBMIT_MAX_TRIES + 2));
+  }
+
+  // 목록에 새 비밀번호를 추가합니다. (별명이 비어 있으면 "비번N" 으로 자동 이름 붙임)
+  function addListItem(nameText, secret) {
+    // 현재 목록을 가져오고, 입력값이 올바른지 하나씩 검사합니다.
+    const list = getList();
+    if (!secret) { setStatus('비밀번호를 입력해 주세요.'); return false; }
+    if (secret.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return false; }
+    if (list.length >= LIST_MAX_ITEMS) { setStatus('목록은 최대 ' + LIST_MAX_ITEMS + '개까지예요.'); return false; }
+    // 별명 앞뒤 공백을 지우고 길이를 제한합니다. 비어 있으면 "비번1, 비번2..." 로 자동 이름을 붙입니다.
+    const name = (nameText || '').trim().slice(0, NAME_MAX_LENGTH) || ('비번' + (list.length + 1));
+    // 항목마다 겹치지 않는 번호표(id)를 만듭니다.
+    const id = 'i' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    // 새 항목을 만들어 목록 맨 뒤에 붙이고 저장합니다. (id 는 삭제할 때 구분하는 번호표)
+    list.push({ id: id, name: name, secret: secret });
+    // 목록 전체를 브라우저 내부 저장소에 저장합니다. (외부로 나가지 않음)
+    GM_setValue(KEY_LIST, list);
+    setStatus('"' + name + '" 을(를) 목록에 추가했어요.');
+    return true;
+  }
+
+  // 목록에서 항목 하나를 삭제합니다.
+  function removeListItem(id) {
+    // 지울 항목만 빼고 나머지로 목록을 다시 만듭니다.
+    const list = getList().filter(function (item) { return item.id !== id; });
+    GM_setValue(KEY_LIST, list);
+    setStatus('목록에서 삭제했어요.');
+  }
+
+  // ===== 10. 패널 화면(UI) =====
+
+  // 패널 안에서 쓰는 CSS 입니다. Shadow DOM 안에만 적용되므로 사이트 디자인과 섞이지 않습니다.
+  const PANEL_CSS = [
+    // 사이트 CSS 가 물려주는 스타일을 모두 초기화합니다.
+    ':host { all: initial; }',
+    // 패널 안 모든 요소의 크기 계산 방식과 글꼴을 정합니다.
+    '* { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; }',
+    '.wrap { position: relative; }',
+    // 평소에는 작고 살짝 투명, 마우스를 올리거나 열려 있으면 선명하게
+    '.fab { width: 36px; height: 36px; border-radius: 50%; border: 1px solid rgba(0,0,0,.25); background: #fff; color: #222; font-size: 18px; line-height: 1; padding: 0; cursor: pointer; opacity: .45; transition: opacity .15s; box-shadow: 0 2px 8px rgba(0,0,0,.25); }',
+    '.fab:hover, .fab:focus-visible, .wrap.open .fab { opacity: 1; }',
+    // 패널(설정 창): 평소에는 숨겨 두고, 열렸을 때만 아이콘 바로 위에 보여 줍니다.
+    '.panel { display: none; position: absolute; left: 0; bottom: 46px; width: 290px; max-height: 70vh; overflow: auto; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.3); padding: 10px 12px; font-size: 13px; line-height: 1.4; }',
+    '.wrap.open .panel { display: block; }',
+    // 제목줄과 닫기 버튼 모양
+    '.head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; margin-bottom: 6px; }',
+    '.close { border: 0; background: transparent; font-size: 16px; cursor: pointer; color: #555; padding: 2px 6px; }',
+    // 안내 문구가 나오는 줄
+    '.status { min-height: 18px; margin: 0 0 8px; padding: 4px 6px; background: #f3f6fb; border-radius: 6px; color: #334; font-size: 12px; }',
+    // 구역(A, B, 하단)을 나누는 가는 선과 제목
+    '.sec { border-top: 1px solid #e5e5e5; padding-top: 8px; margin-top: 8px; }',
+    '.sec h4 { margin: 0 0 6px; font-size: 13px; }',
+    // 한 줄에 입력칸과 버튼을 나란히 놓는 규칙
+    '.row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }',
+    '.row.col { flex-direction: column; align-items: stretch; }',
+    '.hint { font-size: 11px; color: #666; margin: 2px 0; }',
+    // 입력칸 모양
+    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid #bbb; border-radius: 6px; font-size: 13px; background: #fff; color: #222; }',
+    // 저장/삭제/추가 같은 작은 버튼 모양
+    'button.btn { padding: 5px 9px; border: 1px solid #888; border-radius: 6px; background: #f5f5f5; color: #222; font-size: 12px; cursor: pointer; }',
+    'button.btn:hover { background: #e8e8e8; }',
+    // 선택 입력 목록의 파란 별명 버튼 모양 (긴 별명은 ... 으로 줄임)
+    'button.pick { flex: 1; text-align: left; padding: 6px 9px; border: 1px solid #2a6df4; border-radius: 6px; background: #eef3ff; color: #123; font-size: 13px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    'button.pick:hover { background: #dde8ff; }',
+    // 목록이 비었을 때 문구 / 스위치 줄 모양
+    '.empty { color: #777; font-size: 12px; }',
+    'label.sw { display: flex; gap: 6px; align-items: center; cursor: pointer; }'
+  ].join('\n');
+
+  // 화면 요소를 한 줄로 만들어 주는 도우미입니다. (HTML 문자열을 끼워 넣지 않고 글자만 넣어서 안전)
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) { el.className = className; }
+    if (text) { el.textContent = text; }
+    return el;
+  }
+
+  // 글자 입력칸을 만듭니다. (비밀번호 칸은 type="password" 로 가려서 보여 줌)
+  function makeInput(type, placeholder, className) {
+    const input = makeEl('input', className);
+    input.type = type;
+    input.placeholder = placeholder;
+    input.setAttribute('autocomplete', 'off');
+    return input;
+  }
+
+  // 목록 영역을 현재 저장된 내용으로 다시 그립니다. (버튼에는 별명만 표시, 비밀번호는 절대 표시 안 함)
+  function renderList() {
+    // 먼저 기존 내용을 모두 비웁니다.
+    ui.list.textContent = '';
+    const list = getList();
+    if (list.length === 0) {
+      ui.list.appendChild(makeEl('div', 'empty', '등록된 비밀번호가 없어요.'));
+      return;
+    }
+    // 저장된 항목마다 [별명 버튼] + [삭제] 한 줄을 만듭니다.
+    list.forEach(function (item) {
+      const row = makeEl('div', 'row');
+      const pick = makeEl('button', 'pick', item.name);
+      pick.type = 'button';
+      pick.title = '클릭하면 지금 열린 비밀번호 창에 바로 입력해요';
+      // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
+      pick.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      pick.addEventListener('click', function () { applySelected(item.secret, item.name); });
+      const del = makeEl('button', 'btn', '삭제');
+      del.type = 'button';
+      del.addEventListener('click', function () { removeListItem(item.id); renderList(); });
+      row.appendChild(pick);
+      row.appendChild(del);
+      ui.list.appendChild(row);
+    });
+  }
+
+  // 구역 A 의 "저장됨/없음" 표시를 현재 상태로 갱신합니다.
+  function renderSavedState() {
+    ui.savedState.textContent = hasSavedPassword()
+      ? '✓ ' + location.hostname + ' 비밀번호가 저장돼 있어요.'
+      : location.hostname + ' 비밀번호가 아직 없어요.';
+  }
+
+  // 패널 전체(🔑 아이콘 + 설정 창)를 만들어 화면에 붙입니다.
+  function buildUi() {
+    // 사이트 CSS 가 건드리지 못하도록 알려지지 않은 태그 이름을 쓰고, 위치는 !important 로 고정합니다.
+    // (이 host 가 화면에 실제로 붙는 바깥 상자이고, 실제 화면 내용은 아래 root 안에 들어갑니다)
+    const host = document.createElement('autofill-key-ui');
+    host.setAttribute('data-autofill-host', '1');
+    host.style.setProperty('display', 'block', 'important');
+    host.style.setProperty('position', 'fixed', 'important');
+    host.style.setProperty('left', '16px', 'important');
+    host.style.setProperty('bottom', '16px', 'important');
+    host.style.setProperty('z-index', '2147483647', 'important');
+    host.style.setProperty('visibility', 'visible', 'important');
+    // mode: 'closed' → 사이트 스크립트가 패널 안(비밀번호 입력칸)을 들여다볼 수 없게 막습니다.
+    const root = host.attachShadow({ mode: 'closed' });
+    // 패널 모양(CSS)을 Shadow DOM 안에만 넣습니다.
+    const style = makeEl('style');
+    style.textContent = PANEL_CSS;
+    root.appendChild(style);
+
+    // wrap: 아이콘과 패널을 함께 담는 상자 / fab: 둥근 🔑 아이콘 / panel: 위로 열리는 설정 창
+    const wrap = makeEl('div', 'wrap');
+    // 항상 떠 있는 둥근 열쇠 아이콘 (클릭하면 패널 열기/닫기)
+    const fab = makeEl('button', 'fab', '🔑');
+    fab.type = 'button';
+    fab.title = '자동 비밀번호 입력';
+    fab.setAttribute('aria-label', '자동 비밀번호 입력 패널 열기/닫기');
+    const panel = makeEl('div', 'panel');
+    // 패널은 아이콘 위쪽에 열리도록 먼저 넣고, 그 다음 아이콘을 넣습니다.
+    wrap.appendChild(panel);
+    wrap.appendChild(fab);
+    root.appendChild(wrap);
+
+    // 패널 안에서 키보드를 눌러도 사이트의 단축키가 반응하지 않도록 이벤트를 여기서 멈춥니다.
+    ['keydown', 'keyup', 'keypress'].forEach(function (type) {
+      panel.addEventListener(type, function (e) { e.stopPropagation(); });
+    });
+
+    // 맨 위 제목줄 + 닫기(X) + 상태 줄
+    // (상태 줄은 "저장했어요" 같은 안내를 보여 주는 곳이며 비밀번호는 절대 나오지 않습니다)
+    const head = makeEl('div', 'head');
+    head.appendChild(makeEl('span', '', '🔑 자동 비밀번호 입력'));
+    // 오른쪽 위 닫기(X) 버튼
+    const closeBtn = makeEl('button', 'close', '✕');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '닫기');
+    head.appendChild(closeBtn);
+    // 안내 문구 줄 (화면 읽기 프로그램도 읽을 수 있게 role=status)
+    const status = makeEl('div', 'status');
+    status.setAttribute('role', 'status');
+    panel.appendChild(head);
+    panel.appendChild(status);
+
+    // [구역 A] 자동 입력
+    // 아래 코드는 구역 A(자동 입력) 화면을 순서대로 만듭니다: 스위치 → 안내문 → 비밀번호 칸 + 저장/삭제 → 저장 상태
+    const secA = makeEl('div', 'sec');
+    secA.appendChild(makeEl('h4', '', 'A. 자동 입력 (' + location.hostname + ' 전용)'));
+    const autoLabel = makeEl('label', 'sw');
+    const autoCheck = makeEl('input', 'a-auto');
+    autoCheck.type = 'checkbox';
+    autoCheck.checked = isAutoOn();   // 저장된 상태를 스위치에 반영
+    autoLabel.appendChild(autoCheck);
+    autoLabel.appendChild(makeEl('span', '', '자동 입력 ON/OFF'));
+    secA.appendChild(autoLabel);
+    secA.appendChild(makeEl('div', 'hint', 'ON 이면 비밀번호 창이 뜰 때 자동으로 입력하고 확인 버튼까지 눌러요.'));
+    const rowA = makeEl('div', 'row');
+    // 비밀번호 칸은 type=password 라서 입력하는 글자가 ●●● 로 가려집니다.
+    const pwInput = makeInput('password', '이 사이트 비밀번호', 'a-pw');
+    const saveBtn = makeEl('button', 'btn a-save', '저장');
+    saveBtn.type = 'button';
+    const clearBtn = makeEl('button', 'btn a-clear', '삭제');
+    clearBtn.type = 'button';
+    rowA.appendChild(pwInput);
+    rowA.appendChild(saveBtn);
+    rowA.appendChild(clearBtn);
+    secA.appendChild(rowA);
+    const savedState = makeEl('div', 'hint');
+    secA.appendChild(savedState);
+    panel.appendChild(secA);
+
+    // [구역 B] 선택 입력
+    // 아래 코드는 구역 B(선택 입력) 화면을 만듭니다: 버튼 목록 → 별명 칸 → 비밀번호 칸 + 추가
+    const secB = makeEl('div', 'sec');
+    secB.appendChild(makeEl('h4', '', 'B. 선택 입력 (누르면 바로 입력)'));
+    const listBox = makeEl('div', 'blist');
+    secB.appendChild(listBox);
+    const rowB1 = makeEl('div', 'row');
+    // 별명은 눈에 보여도 되는 이름표입니다. (버튼에 표시되는 글자)
+    const nameInput = makeInput('text', '별명 (예: 기본비번1)', 'b-name');
+    nameInput.maxLength = NAME_MAX_LENGTH;
+    rowB1.appendChild(nameInput);
+    const rowB2 = makeEl('div', 'row');
+    // 목록에 넣을 비밀번호 칸 (역시 가려서 표시)
+    const secretInput = makeInput('password', '비밀번호', 'b-secret');
+    const addBtn = makeEl('button', 'btn b-add', '추가');
+    addBtn.type = 'button';
+    rowB2.appendChild(secretInput);
+    rowB2.appendChild(addBtn);
+    secB.appendChild(rowB1);
+    secB.appendChild(rowB2);
+    secB.appendChild(makeEl('div', 'hint', '버튼에는 별명만 보여요. 비밀번호는 화면에 나오지 않아요.'));
+    panel.appendChild(secB);
+
+    // [하단] 테스트 모드
+    // 맨 아래: 테스트 모드 스위치 (켜져 있으면 초록 테두리만 표시)
+    const secC = makeEl('div', 'sec');
+    const dryLabel = makeEl('label', 'sw');
+    const dryCheck = makeEl('input', 'c-dry');
+    dryCheck.type = 'checkbox';
+    dryCheck.checked = isDryRun();    // 저장된 상태(기본 ON)를 스위치에 반영
+    dryLabel.appendChild(dryCheck);
+    dryLabel.appendChild(makeEl('span', '', '테스트 모드 (초록 테두리만, 입력·제출 안 함)'));
+    secC.appendChild(dryLabel);
+    panel.appendChild(secC);
+
+    // 나중에 다른 함수들이 화면을 바꿀 수 있도록 자주 쓰는 요소를 기억해 둡니다.
+    ui = { host: host, wrap: wrap, status: status, savedState: savedState, list: listBox, dryCheck: dryCheck, autoCheck: autoCheck };
+
+    // ── 버튼 동작 연결 ──
+    // 🔑 아이콘을 누르면 패널이 열리고, 다시 누르면 접힙니다.
+    fab.addEventListener('click', function () { wrap.classList.toggle('open'); });
+    // 닫기(X) 버튼
+    closeBtn.addEventListener('click', function () { wrap.classList.remove('open'); });
+    // 자동 입력 스위치
+    autoCheck.addEventListener('change', function () { setAutoOn(autoCheck.checked); });
+    // [저장]: 이 사이트 전용 비밀번호를 브라우저 내부 저장소에 저장하고 입력칸을 비웁니다.
+    saveBtn.addEventListener('click', function () {
+      // 입력칸에 친 값을 꺼냅니다. (이 값은 저장 후 바로 지우고, 화면/로그에는 절대 남기지 않습니다)
+      const entered = pwInput.value;
+      if (!entered) { setStatus('저장할 비밀번호를 입력해 주세요.'); return; }
+      if (entered.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return; }
+      // 브라우저 내부 저장소에 저장하고, 입력칸은 바로 비웁니다.
+      GM_setValue(passwordKey(), entered);
+      pwInput.value = '';
+      renderSavedState();
+      setStatus(location.hostname + ' 비밀번호를 저장했어요.');
+      // 저장 직후 설정을 다시 적용합니다. (자동 입력이 ON 이면 바로 동작)
+      restartWatch();
+    });
+    // [삭제]: 이 사이트 전용 비밀번호를 지웁니다.
+    clearBtn.addEventListener('click', function () {
+      GM_setValue(passwordKey(), '');
+      renderSavedState();
+      setStatus(location.hostname + ' 비밀번호를 삭제했어요.');
+    });
+    // [추가]: 선택 입력 목록에 새 항목을 넣습니다.
+    addBtn.addEventListener('click', function () {
+      if (addListItem(nameInput.value, secretInput.value)) {
+        nameInput.value = '';
+        secretInput.value = '';
+        renderList();
+      }
+    });
+    // 테스트 모드 스위치를 바꾸면 즉시 적용됩니다. (새로고침 필요 없음)
+    dryCheck.addEventListener('change', function () { setDryRun(dryCheck.checked); });
+
+    // 처음 화면 내용을 채우고, 마지막에 실제 페이지에 붙입니다.
+    renderSavedState();
+    renderList();
+    document.documentElement.appendChild(host);
+  }
+
+  // 템퍼몽키 아이콘 메뉴에 2개 항목을 등록합니다. (패널 열기/닫기, 테스트 모드 전환)
+  function registerMenus() {
+    GM_registerMenuCommand('🔑 패널 열기/닫기', function () {
+      if (ui) { ui.wrap.classList.toggle('open'); }
+    });
+    GM_registerMenuCommand('테스트 모드 ON/OFF 전환 (현재: ' + (isDryRun() ? 'ON' : 'OFF') + ')', function () {
+      setDryRun(!isDryRun());
+    });
+  }
+
+  // ===== 11. 시작 =====
+
+  // 메뉴와 패널을 만들고, 입력창 감시를 시작합니다.
+  function start() {
+    registerMenus();
+    buildUi();
+    restartWatch();
+  }
+
+  // 스크립트가 로드되면 바로 시작합니다.
   start();
 })();

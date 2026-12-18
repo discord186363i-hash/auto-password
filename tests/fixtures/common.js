@@ -47,6 +47,13 @@
     btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.submits++; });
   };
 
+  // evilcss=1 이면 사이트가 강력한 CSS(!important)로 모든 요소를 숨기고 망가뜨리려는 상황을 흉내냅니다.
+  if (params.get('evilcss') === '1') {
+    var st = document.createElement('style');
+    st.textContent = 'autofill-key-ui, div, button, input, span, h4 { display: none !important; position: static !important; opacity: 0 !important; color: red !important; font-size: 40px !important; } * { visibility: hidden !important; }';
+    document.head.appendChild(st);
+  }
+
   // 누르면 안 되는 버튼(닫기, 로그인 등)에 붙입니다. 눌리면 wrong 횟수가 올라갑니다.
   window.wireDecoy = function (btn) {
     btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.wrong++; });
