@@ -2,7 +2,8 @@
 <h1>transfer 가짜 페이지 (실제 구조 재현: Download all 클릭 후 팝업, 눈 모양 아이콘으로 type 변경, 열린 Shadow DOM, iframe, 재마운트, 지연·페이드)</h1>
 <!-- 업로드 화면에 숨어 있는 "Set password" 입력창 (건드리면 안 됨) -->
 <form id="upload" style="display:none"><input type="password" id="it-set-link-password" name="it-set-link-password" autocomplete="new-password"></form>
-<button id="dl">Download all</button>
+<!-- 실제 transfer.it 처럼 링크를 열면 비밀번호 창이 없고, View content(내용물 보기) 또는 Download all 을 눌러야 창이 뜹니다. -->
+<div id="btns"><button id="dl" class="it-button js-download">Download all</button></div>
 <div id="app"></div>
 <!--COMMON-->
 <script>
@@ -13,6 +14,8 @@
 //  fade=ms    팝업이 opacity 0 → 1 로 서서히 나타남     fixed=1     입력창 자체가 position: fixed
 //  lateopen=ms  Download all 을 누른 뒤 이 시간 뒤에 팝업이 뜸   manual=1  자동으로 열지 않음(사용자가 눌러야 함)
 //  verify=ms  OK 를 누르면 팝업이 ms 동안 "숨겨졌다가"(실제 transfer.it 의 비밀번호 검사 중 동작), ok=<비밀번호> 와 다르면 에러와 함께 다시 보이고 같으면 사라진 채 유지됨
+//  noview=1   View content 버튼이 없음   ko=1  버튼 글자를 "내용물 보기" 로    noclass=1  js-view-content 클래스 없이 글자만 있음
+//  openfail=1 View content 를 눌러도 창이 안 뜸(재시도 횟수 제한 확인용)
 //  enter=1    확인(OK) 버튼이 없고, 입력창에서 Enter 키(keydown/keypress/keyup)를 눌러야만 제출되는 팝업
 var P = new URLSearchParams(location.search);
 var M = { shadow: P.get('shadow') === '1', iframe: P.get('iframe') === '1', eye: P.get('eye') === '1', typetext: P.get('typetext') === '1', remount: Number(P.get('remount') || 0), verify: Number(P.get('verify') || 0), fade: Number(P.get('fade') || 0), enter: P.get('enter') === '1', fixed: P.get('fixed') === '1', lateopen: Number(P.get('lateopen') || 0) };
@@ -98,5 +101,16 @@ function openDialog() {
 }
 // 스크립트가 만든 가짜 클릭(isTrusted=false)으로 "Download all" 이 눌리면 오작동으로 기록
 document.getElementById('dl').addEventListener('click', function (e) { if (!e.isTrusted) { __t.wrong++; } setTimeout(openDialog, M.lateopen); });
+// View content(내용물 보기) 버튼: 스크립트가 대신 눌렀다면(isTrusted=false) autoOpened 로, 사용자가 눌렀다면 userOpened 로 기록합니다.
+if (P.get('noview') !== '1') {
+  var vc = document.createElement('button'); vc.id = 'vc'; vc.className = P.get('noclass') === '1' ? 'it-button' : 'it-button ghost js-view-content';
+  vc.textContent = P.get('ko') === '1' ? '내용물 보기' : 'View content';
+  vc.addEventListener('click', function (e) {
+    if (e.isTrusted) { __t.userOpened = (__t.userOpened || 0) + 1; } else { __t.autoOpened = (__t.autoOpened || 0) + 1; }
+    if (P.get('openfail') === '1') { return; }
+    setTimeout(openDialog, M.lateopen);
+  });
+  document.getElementById('btns').insertBefore(vc, document.getElementById('dl'));
+}
 if (!__params.manual) { setTimeout(openDialog, __params.delay); }
 </script></body></html>

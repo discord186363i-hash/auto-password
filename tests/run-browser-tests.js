@@ -160,7 +160,8 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   for (const s of SITES) {
     await test('(b) 1초 뒤 나타나는 입력창 감지·입력: ' + s.host, async function () {
       const r = await openPage(browser, { store: normalFor(s.host) });
-      await r.goto(url(s.host, s.fx, 'delay=1000'));
+      // (transfer.it 는 "내용물 보기"를 자동으로 눌러 팝업을 더 일찍 열 수 있으므로, 이 테스트에서는 열기 버튼이 없는 페이지(noview)로 "저절로 늦게 뜨는 창"을 재현합니다)
+      await r.goto(url(s.host, s.fx, 'delay=1000' + (s.host === 'transfer.it' ? '&noview=1' : '')));
       await sleep(300);
       const early = await r.page.evaluate(function () { return Array.prototype.map.call(document.querySelectorAll('input[type=password]'), function (e) { return e.value; }); });
       assert(early.every(function (v) { return v === ''; }), '0.3초 시점에 이미 값이 입력됨(지연 상황이 재현 안 됨)');
@@ -276,7 +277,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // 추가) transfer.it: 사용자가 "Download all" 을 누른 뒤에 뜨는 팝업 (스크립트가 대신 누르면 안 됨)
   await test('(추가) transfer.it: 사용자가 Download all 을 누른 뒤 뜨는 팝업에 입력·OK 1회', async function () {
     const r = await openPage(browser, { store: normalFor('transfer.it') });
-    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&noview=1'));
     await r.page.waitForSelector('#dl');
     await sleep(2000);
     eq(await r.page.$('#pw'), null, '사용자가 누르기 전에 팝업이 열림(스크립트가 대신 눌렀을 가능성)');
@@ -840,7 +841,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 0);
-    await sleep(4800);   // (입력창이 늦게 뜰 수 있어서 4초 기다린 뒤에 안내합니다)
+    await sleep(7500);   // (입력창이 늦게 뜰 수 있어서 6초 기다린 뒤에 안내합니다)
     assert((await ui.text(r, '.status')).indexOf('찾지 못') !== -1, '안내 문구가 없음');
     eq((await t(r)).submits, 0, '제출됨');
     assertClean(r); await r.ctx.close();
@@ -1286,9 +1287,112 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     eq(JSON.stringify(await fxLog(r)), JSON.stringify(SECRETS3), '시도 순서/횟수');
     assertClean(r); await r.ctx.close();
   });
+  // ============ transfer.it: 링크를 열기만 해도 "내용물 보기"를 자동으로 눌러 비밀번호를 푸는 동작 ============
+  // (실제 사이트: 링크를 열면 비밀번호 창이 없고, View content/Download all 을 눌러야 창이 뜸 → 사용자가 "내용물 보기"를 눌러야만 풀리던 문제)
+  await test('(transfer) 링크만 열면: 자동 실행 ON 일 때 스크립트가 "View content"를 스스로 눌러 팝업을 열고 1번(틀림) → 2번(맞음) 순서로 입력·제출 (Download all 은 누르지 않음)', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&ok=' + DUMMY2));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 16000 });
+    await sleep(2500);
+    const st = await t(r);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '시도 순서/횟수');
+    eq(st.autoOpened, 1, '스크립트가 View content 를 누른 횟수'); eq(st.userOpened || 0, 0, '사용자 클릭이 섞임(테스트 점검)');
+    eq(st.wrong, 0, 'Download all/닫기 등 잘못된 버튼이 눌림');
+    assert(r.logs.some(function (l) { return l.indexOf('비밀번호 창을 열기 위해 버튼을 눌렀습니다') !== -1; }), '열기 로그가 없음');
+    assertClean(r); await r.ctx.close();
+  });
+  for (const v of [
+    { name: '한국어 글자 + 클래스(내용물 보기)', q: 'ko=1' },
+    { name: '한국어 글자만(클래스 없음)', q: 'ko=1&noclass=1' },
+    { name: '영어 글자만(클래스 없음)', q: 'noclass=1' },
+    { name: '팝업이 1.5초 뒤에 늦게 뜸', q: 'lateopen=1500' },
+    { name: '입력창이 Shadow DOM 안', q: 'shadow=1' }
+  ]) {
+    await test('(transfer) 열기 버튼 자동 클릭 [' + v.name + ']: 버튼을 찾아 눌러 팝업을 열고 입력·제출', async function () {
+      const r = await openPage(browser, { store: seqStore('transfer.it') });
+      await r.goto(url('transfer.it', 'transfer', 'manual=1&ok=' + DUMMY + '&' + v.q));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 14000 });
+      await sleep(2000);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY]), '입력·제출 결과');
+      eq((await t(r)).autoOpened, 1, '열기 버튼을 누른 횟수'); eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(transfer) 테스트 모드: "내용물 보기" 버튼에 초록 테두리만 표시하고 누르지 않음 (팝업·입력·제출 없음)', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it', { autofill_dry_run: true }) });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.page.waitForFunction(function () { return getComputedStyle(document.getElementById('vc')).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 8000 });
+    await sleep(2500);
+    const st = await t(r);
+    eq(st.autoOpened || 0, 0, '테스트 모드인데 버튼을 눌렀음'); eq(st.submits, 0, '제출됨'); eq(await r.page.$('#pw'), null, '팝업이 열림');
+    assert(r.logs.some(function (l) { return l.indexOf('자동으로 누를 버튼을 감지했습니다') !== -1; }), '감지 로그가 없음');
+    eq(await r.page.$eval('#dl', function (e) { return getComputedStyle(e).borderTopColor !== 'rgb(0, 200, 83)'; }), true, 'Download all 에 초록 테두리가 표시됨');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 자동 실행 OFF 이거나 자동 입력 목록이 비어 있으면 열기 버튼을 누르지 않음', async function () {
+    for (const store of [autoStore('transfer.it'), seqStore('transfer.it', { 'autofill_auto_list:transfer.it': [] })]) {
+      const r = await openPage(browser, { store: store });
+      await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+      await sleep(3500);
+      eq((await t(r)).autoOpened || 0, 0, '조건이 안 맞는데 버튼을 눌렀음'); eq(await r.page.$('#pw'), null, '팝업이 열림');
+      assertClean(r); await r.ctx.close();
+    }
+  });
+  await test('(transfer) 테스트 모드 ON + 자동 실행 OFF: 열기 버튼에 초록 테두리도 표시하지 않음 (예정 동작이 없으므로)', async function () {
+    const r = await openPage(browser, { store: autoStore('transfer.it', { autofill_dry_run: true, autofill_auto_on: false }) });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.page.waitForSelector('#vc');
+    await sleep(3000);
+    eq(await r.page.$eval('#vc', function (e) { return getComputedStyle(e).borderTopColor === 'rgb(0, 200, 83)'; }), false, '자동 실행 OFF 인데 열기 버튼에 초록 테두리가 표시됨');
+    eq((await t(r)).autoOpened || 0, 0, '버튼을 눌렀음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 이미 모든 번호를 시도한 주소(기록 있음)에서는 열기 버튼을 다시 누르지 않음', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.page.addInitScript(function (a) { if (!sessionStorage.getItem(a.k)) { sessionStorage.setItem(a.k, JSON.stringify({ n: a.n, t: Date.now() })); } }, { k: 'autofill_seq:/f/transfer?manual=1', n: 3 });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await sleep(3500);
+    eq((await t(r)).autoOpened || 0, 0, '이미 다 시도했는데 버튼을 눌렀음'); eq((await fxLog(r)).length, 0, '입력됨');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 버튼을 눌러도 팝업이 안 뜨는 경우: 같은 주소에서 최대 2번(처음 + 6초 뒤)만 누르고 멈춤 (무한 반복 없음)', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&openfail=1'));
+    await r.page.waitForFunction(function () { return (window.__t.autoOpened || 0) >= 1; }, null, { timeout: 8000 });
+    eq((await t(r)).autoOpened, 1, '처음 누른 횟수');
+    await sleep(4000); eq((await t(r)).autoOpened, 1, '6초 전에 다시 눌렀음');
+    await r.page.waitForFunction(function () { return (window.__t.autoOpened || 0) >= 2; }, null, { timeout: 8000 });
+    await sleep(9000);
+    eq((await t(r)).autoOpened, 2, '2번을 넘겨 계속 눌렀음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 직접 클릭 경로: 비밀번호 창이 없을 때 선택 입력 항목을 누르면 잠시 뒤 "내용물 보기"를 눌러 창을 열고 입력·제출 (자동 실행 OFF 여도)', async function () {
+    const r = await openPage(browser, { store: listStore() });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.page.waitForSelector('#vc');
+    await sleep(1200);
+    eq((await t(r)).autoOpened || 0, 0, '자동 실행 OFF 인데 로드 때 눌렀음');
+    await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 12000 });
+    await sleep(1200);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '입력·제출 결과');
+    eq((await t(r)).autoOpened, 1, '열기 버튼을 누른 횟수'); eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+    assert((await ui.text(r, '.status')).indexOf('찾지 못') === -1, '"찾지 못했어요" 안내가 뜸');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 직접 클릭 경로 + 테스트 모드: 열기 버튼을 누르지 않음', async function () {
+    const r = await openPage(browser, { store: listStore({ autofill_dry_run: true }) });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.page.waitForSelector('#vc');
+    await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 0);
+    await sleep(4000);
+    eq((await t(r)).autoOpened || 0, 0, '테스트 모드인데 버튼을 눌렀음'); eq((await t(r)).submits, 0, '제출됨');
+    assertClean(r); await r.ctx.close();
+  });
+
   await test('(transfer) 사용자가 나중에(5초 뒤) Download all 을 눌러도 자동 입력이 계속 기다렸다가 동작 (감시 10분)', async function () {
     const r = await openPage(browser, { store: seqStore('transfer.it') });
-    await r.goto(url('transfer.it', 'transfer', 'manual=1&ok=' + DUMMY));
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&noview=1&ok=' + DUMMY));
     await r.page.waitForSelector('#dl');
     await sleep(5000);
     eq((await fxLog(r)).length, 0, '팝업이 뜨기 전에 입력됨');
@@ -1315,7 +1419,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
 
   // ---- 우리 패널의 입력칸을 사이트 비밀번호 창으로 잘못 잡지 않음 (패널을 일부러 open Shadow DOM 으로 만들어도) ----
   for (const openShadow of [false, true]) {
-    for (const [host, fx, q, tweak] of [['transfer.it', 'transfer', 'manual=1', 'name'], ['mypikpak.com', 'mypikpak', 'delay=60000', 'placeholder']]) {
+    for (const [host, fx, q, tweak] of [['transfer.it', 'transfer', 'manual=1&noview=1', 'name'], ['mypikpak.com', 'mypikpak', 'delay=60000', 'placeholder']]) {
       await test('(transfer) 우리 패널 입력칸을 웹페이지 비밀번호 창으로 잘못 잡지 않음 [' + host + ', 패널 Shadow DOM ' + (openShadow ? 'open(최악의 경우)' : 'closed') + ']', async function () {
         const r = await openPage(browser, { store: listStore(), openShadow: openShadow });
         await r.goto(url(host, fx, q));
@@ -1326,7 +1430,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
           Array.prototype.forEach.call(window.__shadows[0].querySelectorAll('input[type=text]'), function (e) { if (a === 'name') { e.setAttribute('name', 'msg-dialog-input'); } else { e.setAttribute('placeholder', 'Please enter the password'); } });
         }, tweak);
         await ui.click(r, '.list-sel .pick', 0);
-        await sleep(4800);
+        await sleep(7500);
         assert((await ui.text(r, '.status')).indexOf('찾지 못') !== -1, '사이트에 입력창이 없는데 패널 입력칸을 잡았음(안내 없음): ' + (await ui.text(r, '.status')));
         eq(await ui.val(r, '.sel-secret'), '', '패널 입력칸에 값이 입력됨'); eq(await ui.val(r, '.auto-secret'), '', '패널 입력칸에 값이 입력됨');
         eq((await t(r)).submits, 0, '제출됨');

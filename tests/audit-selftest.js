@@ -77,9 +77,14 @@ const mutants = [
   ['Enter 키 폴백 제거', original.replace("['keydown', 'keypress', 'keyup'].forEach", "['keydown'].forEach")],
   ['재마운트 보정 제거', original.replace('const live = resolveLiveInput(el, list[i].secret);', 'const live = el;')],
   ['주기 재확인 제거', original.replace('pollTimer = setInterval(scheduleScan, SCAN_POLL_MS);', '')],
-  ['직접 클릭 대기 제거', original.replace('const deadline = Date.now() + MANUAL_WAIT_MS;', 'const deadline = 0; // MANUAL_WAIT_MS 제거')],
+  ['직접 클릭 대기 제거', original.replace('const deadline = startedAt + MANUAL_WAIT_MS;', 'const deadline = 0; // MANUAL_WAIT_MS 제거')],
   ['입력창이 사라지면 바로 성공으로 판정', original.replace('waitForReturn(i, Date.now() + currentRule().seqGraceMs);', "log('성공'); return;")],
   ['transfer.it 지켜보는 시간을 1초로 축소', original.replace('seqGraceMs: 8000', 'seqGraceMs: 1000')],
+  ['자동 열기가 자동 실행 OFF 에서도 동작', original.replace('if (!hasOpenRule() || !isAutoOn()) { return; }', 'if (!hasOpenRule()) { return; }')],
+  ['자동 열기가 테스트 모드에서도 클릭', original.replace("    // 이미 누른 횟수와 시각을 확인해", "    if (false) { return; }\n    // 이미 누른 횟수와 시각을 확인해").replace('    if (isDryRun()) {\n      if (highlighted.indexOf(button) === -1) {', '    if (false) {\n      if (highlighted.indexOf(button) === -1) {')],
+  ['자동 열기 횟수 제한 제거', original.replace('if (info.n >= 2 || (info.n === 1 && Date.now() - info.t < OPEN_RETRY_MS)) { return; }', '')],
+  ['Download all 버튼도 자동으로 누르도록 추가', original.replace("openSelectors: ['button.js-view-content'],", "openSelectors: ['button.js-view-content', 'button.js-download'],")],
+  ['이미 모두 시도했어도 다시 열기', original.replace('if (list.length === 0 || readSeqProgress() >= list.length) { return; }', 'if (list.length === 0) { return; }')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 

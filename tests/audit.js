@@ -194,12 +194,19 @@ function runAudit(src, filePath, opts) {
   add('우리 패널(data-autofill-host)은 탐색·선택에서 제외', /hasAttribute\('data-autofill-host'\)/.test(noComments) && /!isOwnElement\(el\)/.test(noComments) && /function isOwnElement/.test(noComments), '', '우리 패널의 입력칸을 사이트 비밀번호 창으로 잘못 잡지 않는지 확인');
   add('가시성: offsetParent 미사용, 스타일 + 실제 크기(width/height > 0)로 판별', !/offsetParent/.test(noComments) && /getComputedStyle\(node\)/.test(noComments) && /rect\.width > 0 && rect\.height > 0/.test(noComments) && /style\.opacity/.test(noComments), '', 'fixed 모달 안의 입력창도 보이는 것으로 정확히 판단하는지 확인');
   add('Enter 키(keydown/keypress/keyup) + form 제출 폴백', /\['keydown', 'keypress', 'keyup'\]/.test(noComments) && /requestSubmit\(\)/.test(noComments) && /pressEnter\(input\)/.test(noComments), '', '확인 버튼을 못 찾아도 Enter 키로 제출을 시도하는지 확인');
-  add('재마운트 대응(resolveLiveInput) + 주기 재확인(pollTimer) + 직접 클릭 대기', /function resolveLiveInput/.test(noComments) && /const live = resolveLiveInput\(el, list\[i\]\.secret\);/.test(noComments) && /const live = resolveLiveInput\(el, secret\);/.test(noComments) && /pollTimer = setInterval\(scheduleScan, SCAN_POLL_MS\)/.test(noComments) && /const deadline = Date\.now\(\) \+ MANUAL_WAIT_MS;/.test(noComments), '', '창이 늦게 뜨거나 다시 그려져도 끊기지 않는지 확인');
+  add('재마운트 대응(resolveLiveInput) + 주기 재확인(pollTimer) + 직접 클릭 대기', /function resolveLiveInput/.test(noComments) && /const live = resolveLiveInput\(el, list\[i\]\.secret\);/.test(noComments) && /const live = resolveLiveInput\(el, secret\);/.test(noComments) && /pollTimer = setInterval\(scheduleScan, SCAN_POLL_MS\)/.test(noComments) && /const deadline = startedAt \+ MANUAL_WAIT_MS;/.test(noComments), '', '창이 늦게 뜨거나 다시 그려져도 끊기지 않는지 확인');
 
   // 7-13) 순차 입력의 성공 판정: 입력창이 사라져도 바로 성공으로 단정하지 않고 다시 나타나는지 지켜봄 (transfer.it 은 검사 중 팝업을 숨김)
   const graceVals = (body.match(/seqGraceMs:\s*(\d+)/g) || []).map(function (x) { return Number(x.match(/\d+/)[0]); });
   add('사이트별 seqGraceMs 4개 (transfer.it 은 5초 이상)', graceVals.length === 4 && graceVals.every(function (v) { return v >= 2000; }) && /'transfer\.it': \{[\s\S]*?seqGraceMs: (\d+)/.test(body) && Number(body.match(/'transfer\.it': \{[\s\S]*?seqGraceMs: (\d+)/)[1]) >= 5000, graceVals.join(','), '비밀번호 검사 중 팝업이 잠깐 숨는 사이트에서 성공으로 오판하지 않는지 확인');
   add('입력창이 사라져도 지켜본 뒤에 성공 판정 (waitForReturn)', /function waitForReturn\(i, deadline\)[\s\S]*?findPasswordInput\(true\) !== null[\s\S]*?proceedNext\(i\);[\s\S]*?Date\.now\(\) < deadline/.test(noComments) && /waitForReturn\(i, Date\.now\(\) \+ currentRule\(\)\.seqGraceMs\)/.test(noComments), '', '다시 나타나면 다음 번호로, 끝까지 안 나타나면 성공으로 멈추는지 확인');
+
+  // 7-14) 창 열기 버튼 자동 클릭(transfer.it 내용물 보기): 안전 조건
+  const openFn = (noComments.match(/function maybeAutoOpen\(\)[\s\S]*?\n  \}\n/) || [''])[0];
+  add('transfer.it: "내용물 보기"(js-view-content)만 열기 버튼으로 사용, 다운로드 버튼(js-download) 미사용', /openSelectors: \['button\.js-view-content'\]/.test(noComments) && !/js-download/.test(noComments), '', '다운로드가 시작되는 버튼을 자동으로 누르지 않는지 확인');
+  add('자동 열기: 자동 실행 ON 에서만, 목록이 있고 아직 다 시도하지 않았을 때만', /if \(!hasOpenRule\(\) \|\| !isAutoOn\(\)\) \{ return; \}/.test(openFn) && /list\.length === 0 \|\| readSeqProgress\(\) >= list\.length/.test(openFn), '', '자동 실행이 꺼져 있거나 이미 모든 번호를 시도했으면 버튼을 누르지 않는지 확인');
+  add('자동 열기: 테스트 모드에서는 누르지 않고 표시만 (click 보다 앞에서 return)', openFn.indexOf('isDryRun()') !== -1 && openFn.indexOf('isDryRun()') < openFn.indexOf('button.click()') && /if \(isDryRun\(\)\) \{[\s\S]*?return;\s*\}/.test(openFn), '', '테스트 모드에서 버튼을 실제로 누르지 않는지 확인');
+  add('자동 열기: 같은 주소에서 최대 2번만 (무한 반복 방지)', /info\.n >= 2/.test(openFn) && /OPEN_RETRY_MS/.test(openFn) && /writeOpenInfo\(info\.n \+ 1\)/.test(openFn), '', '창이 안 떠도 같은 버튼을 계속 누르지 않는지 확인');
 
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');

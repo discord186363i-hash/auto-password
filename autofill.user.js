@@ -45,10 +45,12 @@
   //  - submitText     : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
   //  - allowNewPassword: true 면 autocomplete="new-password" 입력창도 허용 (이 사이트 비밀번호 창이 그렇게 만들어져 있을 때만)
   //  - watchLimitMs   : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
+  //  - openSelectors / openText: 비밀번호 창을 "열어 주는" 버튼(선택자 / 버튼 글자). 링크를 열어도 창이 안 뜨고 버튼을 눌러야 뜨는 사이트용
+  //                     (자동 실행이 ON 일 때만 자동으로 눌러 줍니다. 다운로드를 시작하는 버튼은 절대 넣지 않습니다)
   //  - seqGraceMs     : 순차 입력에서 제출 뒤 입력창이 사라졌을 때, "성공"으로 확정하기 전에 다시 나타나는지 기다리는 시간(ms).
   //                     (transfer.it 은 비밀번호를 검사하는 동안 팝업을 잠깐 숨겼다가, 틀리면 에러와 함께 다시 보여 주기 때문)
   const SITE_RULES = {
-    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
+    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
     // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(name="msg-dialog-input")과 확인(OK) 버튼.
     // ⚠ 팝업의 눈 모양(비밀번호 보기) 아이콘을 누르면 입력창이 type="password" → type="text" 로 바뀌므로, type 이 아니라 name 으로 먼저 찾습니다.
     // 업로드 화면에 숨어 있는 "Set password" 입력창은 이름이 달라서 일부러 제외됩니다.
@@ -63,16 +65,21 @@
         '.msg-dialog footer button:not(.js-negative-btn):not(.js-close)'
       ],
       submitText: [],
+      // 링크를 열면 비밀번호 창이 없고, "View content"(내용물 보기)를 눌러야 창이 뜹니다. ("Download all" 은 다운로드가 시작되므로 누르지 않음)
+      openSelectors: ['button.js-view-content'],
+      openText: ['View content', '내용물 보기'],
       allowNewPassword: true,
       watchLimitMs: 600000,
       seqGraceMs: 8000
     },
-    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
+    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
     // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
     'mypikpak.com': {
       inputSelectors: ['input[type="password"]', 'input[type="text"][placeholder*="password" i]'],
       submitSelectors: [],
       submitText: ['View File(s)'],
+      openSelectors: [],
+      openText: [],
       allowNewPassword: false,
       watchLimitMs: 60000,
       seqGraceMs: 3000
@@ -93,7 +100,10 @@
   const SUBMIT_DELAY_MS = 300;           // 입력 후 제출 버튼을 누르기 전 기다리는 시간(0.3초)
   const SCAN_POLL_MS = 700;              // 입력창을 기다리는 동안 이 간격(0.7초)으로도 다시 확인 (Shadow DOM/iframe 안의 변화는 감시자가 못 보므로)
   const DEEP_THROTTLE_MS = 300;          // 열린 Shadow DOM/iframe 까지 훑는 탐색은 자동 감시 중 이 간격(0.3초)에 한 번만
-  const MANUAL_WAIT_MS = 4000;           // 직접 클릭했는데 입력창이 아직 없으면 이 시간(4초)까지 기다리며 다시 찾음 (transfer.it 팝업은 클릭 후 1~2초 뒤에 뜸)
+  const MANUAL_WAIT_MS = 6000;           // 직접 클릭했는데 입력창이 아직 없으면 이 시간(6초)까지 기다리며 다시 찾음 (transfer.it 팝업은 클릭 후 1~2초 뒤에 뜸)
+  const MANUAL_OPEN_AFTER_MS = 2500;     // 직접 클릭 후 이 시간(2.5초)이 지나도 창이 안 보이면, "창 열기 버튼"을 한 번 눌러 줌
+  const OPEN_KEY_PREFIX = 'autofill_open:'; // 창 열기 버튼을 몇 번 눌렀는지 sessionStorage 에 기록하는 이름표 (뒤에 현재 주소가 붙음)
+  const OPEN_RETRY_MS = 6000;            // 창 열기 버튼을 눌렀는데 창이 안 뜨면, 이 시간(6초) 뒤에 딱 한 번만 다시 누름 (최대 2번)
   const MANUAL_POLL_MS = 150;            // 기다리는 동안 다시 찾는 간격
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
   const SEQ_KEY_PREFIX = 'autofill_seq:'; // 순차 자동 입력 진행 상황을 기록하는 sessionStorage 이름표 (뒤에 현재 주소가 붙음)
@@ -740,11 +750,107 @@
     runSequence(list, startIndex);
   }
 
+  // 이 주소 전용 "창 열기 버튼을 몇 번 눌렀는지" 기록 이름표를 만듭니다.
+  function openKey() {
+    return OPEN_KEY_PREFIX + location.pathname + location.search;
+  }
+
+  // 이 주소에서 창 열기 버튼을 누른 횟수(n)와 마지막으로 누른 시각(t)을 읽습니다. 기록이 없거나 2분이 지나면 0회입니다.
+  function readOpenInfo() {
+    try {
+      // 저장된 기록(글자)을 꺼냅니다.
+      const raw = window.sessionStorage.getItem(openKey());
+      if (!raw) { return { n: 0, t: 0 }; }
+      const info = JSON.parse(raw);
+      if (!info || typeof info.n !== 'number' || typeof info.t !== 'number' || Date.now() - info.t > SEQ_TTL_MS) { return { n: 0, t: 0 }; }
+      return { n: Math.floor(info.n), t: info.t };
+    } catch (e) {
+      return { n: 0, t: 0 };
+    }
+  }
+
+  // "n 번 눌렀음" 이라고 기록합니다. (같은 버튼을 계속 누르는 일을 막기 위함, 비밀번호는 들어 있지 않음)
+  function writeOpenInfo(n) {
+    try {
+      // 횟수(n)와 현재 시각(t)을 글자로 저장합니다.
+      window.sessionStorage.setItem(openKey(), JSON.stringify({ n: n, t: Date.now() }));
+    } catch (e) {
+      // 저장이 막혀 있어도 동작에는 문제 없으므로 무시합니다.
+    }
+  }
+
+  // 이 사이트에 "창 열기 버튼"이 정해져 있는지 확인합니다.
+  function hasOpenRule() {
+    // 사이트 규칙에 열기 버튼 선택자나 글자가 하나라도 있는지 봅니다.
+    const rule = currentRule();
+    return rule.openSelectors.length > 0 || rule.openText.length > 0;
+  }
+
+  // 지금 화면에서 "비밀번호 창을 열어 주는 버튼"을 찾습니다. (눈에 보이고 눌릴 수 있는 것만) 없으면 null.
+  // 선택자(언어와 무관)를 먼저 시도하고, 없으면 버튼 글자(예: View content / 내용물 보기)로 찾습니다.
+  function findOpenButton() {
+    const rule = currentRule();
+    // 1) 선택자로 찾기 (사이트가 어떤 언어로 보이든 같은 버튼을 찾음)
+    for (let i = 0; i < rule.openSelectors.length; i++) {
+      const list = document.querySelectorAll(rule.openSelectors[i]);
+      for (let j = 0; j < list.length; j++) {
+        if (!list[j].disabled && isVisible(list[j])) { return list[j]; }
+      }
+    }
+    // 2) 버튼 글자로 찾기 (선택자로 못 찾았을 때의 대비책)
+    if (rule.openText.length > 0) {
+      // 눌릴 수 있는 요소를 모두 모아 글자가 같은 것을 찾습니다.
+      const all = document.querySelectorAll('button, a, [role="button"]');
+      for (let i = 0; i < all.length; i++) {
+        const label = (all[i].textContent || '').trim().toLowerCase();
+        for (let j = 0; j < rule.openText.length; j++) {
+          if (label === rule.openText[j].toLowerCase() && !all[i].disabled && isVisible(all[i])) { return all[i]; }
+        }
+      }
+    }
+    return null;
+  }
+
+  // 자동 실행이 ON 일 때, 비밀번호 창이 아직 없으면 "창 열기 버튼"을 눌러 줍니다. (transfer.it 의 "내용물 보기")
+  //  - 테스트 모드: 누르지 않고 그 버튼에 초록 테두리만 표시합니다.
+  //  - 자동 입력 목록이 비었거나, 이미 모든 번호를 시도했으면 누르지 않습니다.
+  //  - 같은 주소에서 최대 2번(처음 + 6초 뒤 한 번)만 누르고 더는 누르지 않습니다. (무한 반복 방지)
+  function maybeAutoOpen() {
+    // 열기 버튼이 없는 사이트이거나 자동 실행이 꺼져 있으면 아무것도 하지 않습니다.
+    if (!hasOpenRule() || !isAutoOn()) { return; }
+    // 자동 입력 목록이 비었거나, 이 주소에서 모든 번호를 이미 시도했다면 창을 다시 열 필요가 없습니다.
+    const list = getAutoList();
+    if (list.length === 0 || readSeqProgress() >= list.length) { return; }
+    // 누를 버튼이 지금 화면에 있는지 확인합니다. (페이지가 아직 로딩 중이면 없을 수 있음 → 다음 확인 때 다시 시도)
+    const button = findOpenButton();
+    if (!button) { return; }
+    // 테스트 모드: 표시만 하고 누르지 않습니다.
+    if (isDryRun()) {
+      if (highlighted.indexOf(button) === -1) {
+        highlightInput(button);
+        log('[테스트 모드] 비밀번호 창을 열기 위해 자동으로 누를 버튼을 감지했습니다: ' + describeElement(button));
+        setStatus('테스트 모드: 비밀번호 창을 열 버튼에 초록 테두리만 표시했어요.');
+      }
+      return;
+    }
+    // 이미 누른 횟수와 시각을 확인해, 너무 자주/많이 누르지 않게 합니다.
+    const info = readOpenInfo();
+    if (info.n >= 2 || (info.n === 1 && Date.now() - info.t < OPEN_RETRY_MS)) { return; }
+    // 누르기 "전에" 먼저 기록합니다. (같은 버튼을 두 번 누르는 일 방지)
+    writeOpenInfo(info.n + 1);
+    log('비밀번호 창을 열기 위해 버튼을 눌렀습니다: ' + describeElement(button));
+    setStatus('비밀번호 창을 여는 중이에요...');
+    button.click();
+  }
+
   // 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.
   function scanAndHandle() {
     if (autoDone) { return; }
     const target = findPasswordInput(false);
-    if (target) { handleAutoTarget(target); }
+    if (target) { handleAutoTarget(target); return; }
+    // (maybeAutoOpen 은 조건이 맞지 않으면 아무것도 하지 않고 바로 돌아옵니다)
+    // 입력창이 아직 없으면, 창을 열어 주는 버튼이 있는 사이트(transfer.it)에서는 자동으로 열어 줍니다.
+    maybeAutoOpen();
   }
 
   // 화면이 여러 번 바뀌어도 0.05초에 한 번만 검사하도록 모아서 실행합니다.
@@ -816,12 +922,24 @@
     // 이미 처리 중이면(연타) 무시합니다. → 한 번 눌러도 입력·제출은 딱 1번만 실행됩니다.
     if (manualBusy) { return; }
     manualBusy = true;
-    const deadline = Date.now() + MANUAL_WAIT_MS;
+    const startedAt = Date.now();
+    const deadline = startedAt + MANUAL_WAIT_MS;
+    let openTried = false;   // 창 열기 버튼은 이번 클릭에서 한 번만 누릅니다.
     // 입력창을 찾아보고, 없으면 마감 시간까지 조금씩 기다리며 다시 찾습니다.
     // (look 은 스스로를 다시 예약하는 작은 반복 함수입니다)
     (function look() {
       const el = findPasswordInput(true);
       if (el) { performManual(el, secret, label); return; }
+      // 일정 시간이 지나도 창이 안 보이면: (이 사이트에 열기 버튼이 있다면) 비밀번호 창을 열어 줍니다. 테스트 모드에서는 누르지 않음.
+      if (!openTried && hasOpenRule() && Date.now() - startedAt >= MANUAL_OPEN_AFTER_MS) {
+        openTried = true;
+        // 이 사이트의 "창 열기 버튼"을 찾습니다.
+        const openBtn = findOpenButton();
+        if (openBtn && !isDryRun()) {
+          log('비밀번호 창이 없어 열기 버튼을 눌렀습니다: ' + describeElement(openBtn));
+          openBtn.click();
+        }
+      }
       if (Date.now() < deadline) { setTimeout(look, MANUAL_POLL_MS); return; }
       // 끝까지 못 찾았으면 안내만 하고 아무것도 하지 않습니다.
       manualBusy = false;
