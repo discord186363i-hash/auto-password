@@ -43,8 +43,22 @@
   };
 
   // 버튼을 눌렀을 때 "제출 1회"로 기록합니다. (실제 이동은 막음)
+  // 추가 동작 (테스트용): ok=<비밀번호> 를 주면 그 비밀번호일 때만 "성공"(입력창이 사라짐),
+  //   틀리면 입력창이 그대로 남고, reload=1 이면 틀렸을 때 페이지를 새로고침합니다. (SPA / 새로고침 두 환경 흉내)
+  // 제출 때 입력창의 값은 sessionStorage('__fx_submits')에 순서대로 기록되어, 새로고침 뒤에도 시도 순서를 확인할 수 있습니다.
   window.wireButton = function (btn) {
-    btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.submits++; });
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      window.__t.submits++;
+      var inp = document.getElementById('pw');
+      var v = inp ? inp.value : '';
+      try { var arr = JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); arr.push(v); sessionStorage.setItem('__fx_submits', JSON.stringify(arr)); } catch (x) {}
+      var ok = params.get('ok');
+      if (ok !== null && inp) {
+        if (v === ok) { inp.remove(); }
+        else if (params.get('reload') === '1') { setTimeout(function () { location.reload(); }, 50); }
+      }
+    });
   };
 
   // evilcss=1 이면 사이트가 강력한 CSS(!important)로 모든 요소를 숨기고 망가뜨리려는 상황을 흉내냅니다.

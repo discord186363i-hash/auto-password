@@ -243,7 +243,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await sleep(2000);
     eq(await val(r), '', '새로고침 후 다시 입력됨');
     eq((await t(r)).submits, 0, '새로고침 후 다시 제출됨');
-    assert(r.logs.some(function (l) { return l.indexOf('반복하지 않습니다') !== -1; }), '반복 방지 로그가 없음');
+    assert(r.logs.some(function (l) { return l.indexOf('이미 시도했습니다') !== -1; }), '반복 방지 로그가 없음');
     await r.goto(url('kio.ac', 'kio', 'other=1'));
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
     assertClean(r); await r.ctx.close();
@@ -379,144 +379,264 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assertClean(r); await r.ctx.close();
   });
 
-  // ============ 목록 관리(추가·수정·삭제·대표) ============
-  const aItems = [{ id: 'a1', name: '자동1', secret: DUMMY }, { id: 'a2', name: '자동2', secret: DUMMY2 }, { id: 'a3', name: '자동3', secret: 'DUMMY_TEST_PW_3' }];
-  const autoStore = function (host, extra) { const o = { autofill_dry_run: false, autofill_auto_on: false }; o['autofill_auto_list:' + host] = aItems; o['autofill_auto_active:' + host] = 'a2'; return Object.assign(o, extra || {}); };
+  // ============ 목록 관리 (별명 없이 비밀번호만: 추가·수정·삭제·순서) ============
+  const SECRETS3 = [DUMMY, DUMMY2, 'DUMMY_TEST_PW_3'];
+  const itemsOf = function (arr) { return arr.map(function (s, i) { return { id: 's' + (i + 1), secret: s }; }); };
+  const autoStore = function (host, extra) { const o = { autofill_dry_run: false, autofill_auto_on: false }; o['autofill_auto_list:' + host] = itemsOf(SECRETS3); return Object.assign(o, extra || {}); };
+  const seqStore = function (host, extra) { return autoStore(host, Object.assign({ autofill_auto_on: true }, extra || {})); };
   const listKeyFor = function (kind) { return kind === 'auto' ? 'autofill_auto_list:kio.ac' : 'autofill_saved_list'; };
-  const names = function (r, kind) { return ui.texts(r, '.list-' + kind + ' .pick'); };
+  const MASK = '••••••';
+  const picks = function (r, kind) { return ui.texts(r, '.list-' + kind + ' .pick'); };
+  const fxLog = function (r) { return r.page.evaluate(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); }); };
+  const secretsOf = function (r, kind) { return ui.gm(r, listKeyFor(kind)).then(function (l) { return (l || []).map(function (x) { return x.secret; }); }); };
+
+  await test('(UI) 별명 입력칸이 없음: 패널의 글자 입력칸 0개, 비밀번호 입력칸은 "추가" 줄에 1개씩뿐', async function () {
+    const r = await openPage(browser, { store: {} });
+    await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    const info = await r.page.evaluate(function () {
+      var root = window.__shadows[0];
+      return { text: root.querySelectorAll('input[type=text]').length, pw: root.querySelectorAll('input[type=password]').length, addRows: ['auto', 'sel'].map(function (k) { return root.querySelector('.' + k + '-secret').parentElement.querySelectorAll('input').length; }), placeholders: Array.prototype.map.call(root.querySelectorAll('input[type=password]'), function (e) { return e.placeholder; }) };
+    });
+    eq(info.text, 0, '글자 입력칸(별명)이 있음'); eq(info.pw, 2, '비밀번호 입력칸 개수'); eq(JSON.stringify(info.addRows), JSON.stringify([1, 1]), '추가 줄의 입력칸이 1개가 아님');
+    assertClean(r); await r.ctx.close();
+  });
 
   for (const kind of ['auto', 'sel']) {
-    await test('(UI) 다중 항목 CRUD [' + (kind === 'auto' ? '자동 입력' : '선택 입력') + ']: 여러 개 추가 → 수정(✏️) → 취소/빈 비밀번호 거부 → 삭제(🗑️) → 새로고침 후 유지, 비밀번호 화면 미노출', async function () {
+    await test('(UI) 비밀번호만으로 추가·수정·삭제 [' + (kind === 'auto' ? '자동 입력' : '선택 입력') + ']: 평소 ••••••, 👁️ 로 실제 비밀번호, ✏️ 는 1칸만 수정, 즉시 저장·새로고침 유지', async function () {
       const r = await openPage(browser, { store: {} });
       await r.goto(url('kio.ac', 'kio', 'delay=20000'));
       await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
       await ui.click(r, '.fab');
       assert((await ui.text(r, '.list-' + kind)).indexOf('비어 있어요') !== -1, '빈 목록 문구가 없음');
-      await ui.type(r, '.' + kind + '-name', '빈값'); await ui.click(r, '.' + kind + '-add');
+      await ui.click(r, '.' + kind + '-add');
       assert((await ui.text(r, '.status')).indexOf('입력해 주세요') !== -1, '빈 비밀번호 거부 안내가 없음');
       assert(!(await ui.gm(r, listKeyFor(kind))), '빈 비밀번호가 저장됨');
-      // 3개 추가 (세 번째는 별명 비움 → 자동 이름)
-      for (const [n, sec] of [['첫째', DUMMY], ['둘째', DUMMY2], ['', 'DUMMY_TEST_PW_3']]) {
-        await ui.type(r, '.' + kind + '-name', n); await ui.type(r, '.' + kind + '-secret', sec); await ui.click(r, '.' + kind + '-add');
-      }
-      eq(JSON.stringify(await names(r, kind)), JSON.stringify(['첫째', '둘째', '비번3']), '추가 후 목록');
+      for (const sec of SECRETS3) { await ui.type(r, '.' + kind + '-secret', sec); await ui.click(r, '.' + kind + '-add'); }
       eq(await ui.val(r, '.' + kind + '-secret'), '', '추가 후 입력칸이 비워지지 않음');
-      let stored = await ui.gm(r, listKeyFor(kind));
-      eq(stored.length, 3, '저장된 개수'); eq(stored[1].secret, DUMMY2, '저장 내용');
-      const shown = await ui.all(r);
-      assert(shown.indexOf(DUMMY) === -1 && shown.indexOf(DUMMY2) === -1 && shown.indexOf('DUMMY_TEST_PW_3') === -1, '화면에 비밀번호가 노출됨');
-      // ✏️ 수정: 인라인 수정 칸이 열리고 현재 값이 채워져 있음
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK]), '평소에는 ••••••(마스킹)로 보여야 함');
+      eq(JSON.stringify(await secretsOf(r, kind)), JSON.stringify(SECRETS3), '저장 내용');
+      const stored = await ui.gm(r, listKeyFor(kind));
+      eq(JSON.stringify(Object.keys(stored[0]).sort()), JSON.stringify(['id', 'secret']), '저장 구조에 별명 등이 포함됨');
+      let shown = await ui.all(r);
+      assert(SECRETS3.every(function (x) { return shown.indexOf(x) === -1; }), '화면에 비밀번호가 노출됨');
+      if (kind === 'auto') { eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '순서 번호 표기'); }
+      // 👁️ 보기/숨기기
+      await ui.click(r, '.list-' + kind + ' .eye', 1);
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, DUMMY2, MASK]), '👁️ 를 눌렀는데 실제 비밀번호가 보이지 않음');
+      await ui.click(r, '.list-' + kind + ' .eye', 1);
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK]), '다시 가려지지 않음');
+      // ✏️ 수정: 비밀번호 1칸만
       await ui.click(r, '.list-' + kind + ' .edit', 1);
-      eq(await ui.val(r, '.e-name'), '둘째', '수정 칸에 별명이 채워지지 않음');
-      eq(await ui.val(r, '.e-secret'), DUMMY2, '수정 칸에 비밀번호가 채워지지 않음');
-      eq(await r.page.evaluate(function () { return window.__shadows[0].querySelector('.e-secret').type; }), 'password', '수정 칸 비밀번호가 가려지지 않음');
-      await ui.type(r, '.e-name', '둘째수정'); await ui.type(r, '.e-secret', 'DUMMY_TEST_PW_EDIT'); await ui.click(r, '.e-save');
-      eq(JSON.stringify(await names(r, kind)), JSON.stringify(['첫째', '둘째수정', '비번3']), '수정 후 목록');
-      stored = await ui.gm(r, listKeyFor(kind));
-      eq(stored[1].secret, 'DUMMY_TEST_PW_EDIT', '수정한 비밀번호가 저장소에 즉시 반영되지 않음'); eq(stored[1].name, '둘째수정', '수정한 별명 저장');
+      eq(await r.page.evaluate(function () { return window.__shadows[0].querySelectorAll('.edit-row input').length; }), 1, '수정 칸이 1개가 아님');
+      eq(await ui.val(r, '.e-secret'), DUMMY2, '수정 칸에 현재 비밀번호가 채워지지 않음');
+      eq(await r.page.evaluate(function () { return window.__shadows[0].querySelector('.e-secret').type; }), 'password', '수정 칸이 가려지지 않음');
+      await ui.type(r, '.e-secret', 'DUMMY_TEST_PW_EDIT'); await ui.click(r, '.e-save');
+      eq(JSON.stringify(await secretsOf(r, kind)), JSON.stringify([DUMMY, 'DUMMY_TEST_PW_EDIT', 'DUMMY_TEST_PW_3']), '수정이 저장소에 즉시 반영되지 않음');
       eq(await r.page.evaluate(function () { return !!window.__shadows[0].querySelector('.e-save'); }), false, '저장 후에도 수정 상태');
-      // 취소: 변화 없음
-      await ui.click(r, '.list-' + kind + ' .edit', 0); await ui.type(r, '.e-name', '바뀌면안됨'); await ui.type(r, '.e-secret', 'zzz'); await ui.click(r, '.e-cancel');
-      eq(JSON.stringify(await names(r, kind)), JSON.stringify(['첫째', '둘째수정', '비번3']), '취소했는데 바뀜');
-      eq((await ui.gm(r, listKeyFor(kind)))[0].secret, DUMMY, '취소했는데 저장소가 바뀜');
-      // 빈 비밀번호로 저장 거부 (수정 상태 유지)
+      // 취소 / 빈 값 거부
+      await ui.click(r, '.list-' + kind + ' .edit', 0); await ui.type(r, '.e-secret', 'zzz'); await ui.click(r, '.e-cancel');
+      eq((await secretsOf(r, kind))[0], DUMMY, '취소했는데 바뀜');
       await ui.click(r, '.list-' + kind + ' .edit', 0); await ui.type(r, '.e-secret', ''); await ui.click(r, '.e-save');
-      assert((await ui.text(r, '.status')).indexOf('입력해 주세요') !== -1, '빈 비밀번호 수정 거부 안내가 없음');
+      assert((await ui.text(r, '.status')).indexOf('입력해 주세요') !== -1, '빈 값 수정 거부 안내가 없음');
       eq(await r.page.evaluate(function () { return !!window.__shadows[0].querySelector('.e-save'); }), true, '거부됐는데 수정 상태가 끝남');
-      eq((await ui.gm(r, listKeyFor(kind)))[0].secret, DUMMY, '빈 값으로 저장됨');
+      eq((await secretsOf(r, kind))[0], DUMMY, '빈 값으로 저장됨');
       await ui.click(r, '.e-cancel');
-      // 🗑️ 삭제
+      // 🗑️ 삭제 + 번호 재정렬
       await ui.click(r, '.list-' + kind + ' .del', 0);
-      eq(JSON.stringify(await names(r, kind)), JSON.stringify(['둘째수정', '비번3']), '삭제 후 목록');
-      eq((await ui.gm(r, listKeyFor(kind))).length, 2, '삭제가 저장소에 반영되지 않음');
-      // 새로고침 후에도 유지
+      eq(JSON.stringify(await secretsOf(r, kind)), JSON.stringify(['DUMMY_TEST_PW_EDIT', 'DUMMY_TEST_PW_3']), '삭제가 저장소에 반영되지 않음');
+      if (kind === 'auto') { eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.']), '삭제 후 번호가 다시 매겨지지 않음'); }
       await r.page.reload({ waitUntil: 'domcontentloaded' });
       await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
-      eq(JSON.stringify(await names(r, kind)), JSON.stringify(['둘째수정', '비번3']), '새로고침 후 목록이 유지되지 않음');
+      eq((await picks(r, kind)).length, 2, '새로고침 후 목록이 유지되지 않음');
       assertClean(r); await r.ctx.close();
     });
   }
 
-  await test('(UI) 자동 입력 목록: 첫 항목이 자동으로 대표, 라디오로 대표 변경, 대표를 삭제하면 남은 첫 항목이 대표 (선택 입력에는 라디오 없음)', async function () {
-    const r = await openPage(browser, { store: {} });
+  await test('(UI) 자동 입력 순서: 번호 1. 2. 3. 표기 + ▲▼ 로 순서 변경 즉시 저장·유지 (맨 위 ▲ / 맨 아래 ▼ 비활성, 선택 입력에는 없음)', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3) }) });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
-    for (const n of ['하나', '둘', '셋']) { await ui.type(r, '.auto-name', n); await ui.type(r, '.auto-secret', DUMMY); await ui.click(r, '.auto-add'); }
-    const checked = function () { return r.page.evaluate(function () { return Array.prototype.map.call(window.__shadows[0].querySelectorAll('.list-auto .radio'), function (e) { return e.checked; }); }); };
-    eq(JSON.stringify(await checked()), JSON.stringify([true, false, false]), '첫 항목이 대표가 아님');
-    let list = await ui.gm(r, 'autofill_auto_list:kio.ac');
-    eq(await ui.gm(r, 'autofill_auto_active:kio.ac'), list[0].id, '대표 저장');
-    await ui.click(r, '.list-auto .radio', 2);
-    eq(JSON.stringify(await checked()), JSON.stringify([false, false, true]), '대표 변경이 화면에 반영되지 않음');
-    eq(await ui.gm(r, 'autofill_auto_active:kio.ac'), list[2].id, '대표 변경이 저장되지 않음');
-    await ui.click(r, '.list-auto .del', 2);   // 대표를 삭제
-    list = await ui.gm(r, 'autofill_auto_list:kio.ac');
-    eq(await ui.gm(r, 'autofill_auto_active:kio.ac'), list[0].id, '대표를 지운 뒤 남은 첫 항목이 대표가 되지 않음');
-    eq(JSON.stringify(await checked()), JSON.stringify([true, false]), '삭제 후 라디오 상태');
-    eq(await r.page.evaluate(function () { return window.__shadows[0].querySelectorAll('.list-sel .radio').length; }), 0, '선택 입력에 라디오가 있음');
-    assertClean(r); await r.ctx.close();
-  });
-
-  await test('(UI) 자동 입력 실제 흐름: 테스트 모드(초록 테두리) → 패널에서 항목 추가·자동 ON·테스트 OFF → 즉시 입력+제출 1회', async function () {
-    const r = await openPage(browser, { store: {} });
-    await r.goto(url('kio.ac', 'kio'));
-    await r.page.waitForFunction(function () { return getComputedStyle(document.getElementById('pw')).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 5000 });
-    eq(await val(r), '', '테스트 모드인데 입력됨');
-    await ui.click(r, '.fab');
-    await ui.type(r, '.auto-name', '내비번'); await ui.type(r, '.auto-secret', DUMMY); await ui.click(r, '.auto-add');
-    await ui.click(r, '.a-auto');   // 자동 입력 ON (아직 테스트 모드 ON 이라 입력 안 함)
-    await sleep(800);
-    eq(await val(r), '', '테스트 모드 ON 인데 자동 입력됨'); eq((await t(r)).submits, 0, '테스트 모드 ON 인데 제출됨');
-    await ui.click(r, '.c-dry');    // 테스트 모드 OFF → 실제 입력
-    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
-    await sleep(2000);
-    const st = await t(r);
-    eq(await val(r), DUMMY, '자동 입력 실패');
-    eq(st.submits, 1, '제출이 1회가 아님'); eq(st.input, 1, '입력 이벤트가 1회가 아님'); eq(st.wrong, 0, '잘못된 버튼 클릭');
-    assert((await r.page.$eval('#pw', function (e) { return getComputedStyle(e).borderTopColor; })) !== 'rgb(0, 200, 83)', '테스트 모드를 껐는데 초록 테두리가 남음');
-    assert((await r.page.evaluate(function () { return document.documentElement.outerHTML; })).indexOf(DUMMY) === -1, '사이트 HTML 에 비밀번호 글자가 노출됨');
-    assertClean(r); await r.ctx.close();
-  });
-
-  await test('(UI) 자동 입력은 "대표 1개"만, 딱 1번: 다른 항목은 절대 입력 안 함 + 새로고침해도 재시도 없음 (무차별 대입 금지)', async function () {
-    const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_auto_on: true }) });
-    await r.goto(url('kio.ac', 'kio', 'churn=1'));
-    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 6000 });
-    await sleep(3500);
-    const st = await t(r);
-    eq(st.accepted, DUMMY2, '대표(a2) 항목이 입력되지 않음'); eq(st.input, 1, '입력이 1번이 아님'); eq(st.submits, 1, '제출이 1번이 아님'); eq(st.wrong, 0, '잘못된 버튼');
-    const vals = await r.page.evaluate(function () { return Array.prototype.map.call(document.querySelectorAll('input'), function (e) { return e.value; }).filter(Boolean); });
-    eq(JSON.stringify(vals), JSON.stringify([DUMMY2]), '대표 외 비밀번호가 입력됨: ' + vals.join(','));
+    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '번호 표기');
+    const dis = await r.page.evaluate(function () { var u = window.__shadows[0].querySelectorAll('.list-auto .up'), d = window.__shadows[0].querySelectorAll('.list-auto .down'); return { up0: u[0].disabled, up1: u[1].disabled, down2: d[2].disabled, down0: d[0].disabled }; });
+    eq(JSON.stringify(dis), JSON.stringify({ up0: true, up1: false, down2: true, down0: false }), '끝 버튼 비활성 상태');
+    eq(await r.page.evaluate(function () { return window.__shadows[0].querySelectorAll('.list-sel .up, .list-sel .down, .list-sel .num').length; }), 0, '선택 입력에 순서 버튼/번호가 있음');
+    await ui.click(r, '.list-auto .down', 0);   // [2,1,3]
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, DUMMY, 'DUMMY_TEST_PW_3']), '▼ 후 순서가 저장되지 않음');
+    await ui.click(r, '.list-auto .up', 2);     // [2,3,1]
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '▲ 후 순서가 저장되지 않음');
+    await ui.click(r, '.list-auto .up', 0);     // 비활성(맨 위) — 변화 없음
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '맨 위 ▲ 가 동작함');
+    await ui.click(r, '.list-auto .eye', 0);
+    eq((await picks(r, 'auto'))[0], DUMMY2, '번호 순서와 화면 표시가 다름');
     await r.page.reload({ waitUntil: 'domcontentloaded' });
-    await sleep(2500);
-    eq((await t(r)).submits, 0, '새로고침 후 다시 제출됨(재시도)'); eq((await t(r)).input, 0, '새로고침 후 다시 입력됨(재시도)');
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    eq(JSON.stringify(await secretsOf(r, 'auto')), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '새로고침 후 순서 유지');
+    eq(JSON.stringify(await ui.texts(r, '.list-auto .num')), JSON.stringify(['1.', '2.', '3.']), '새로고침 후 번호');
     assertClean(r); await r.ctx.close();
   });
 
-  await test('(UI) 대표 번호가 사라졌으면 목록 첫 항목을 대표로 사용 / 예전 단일 비밀번호는 목록("기본")으로 자동 이전', async function () {
-    let r = await openPage(browser, { store: autoStore('kio.ac', { autofill_auto_on: true, 'autofill_auto_active:kio.ac': '없는번호' }) });
-    await r.goto(url('kio.ac', 'kio'));
+  await test('(UI) 호환성: 별명/label 포함·id 없음·글자만 저장·깨진 데이터가 있어도 오류 없이 비밀번호만 불러오고, 저장하면 {id, secret} 구조로 정리', async function () {
+    const legacy = [{ id: 'x1', name: '기본비번1', secret: DUMMY }, { id: 'x2', label: '구버전', secret: DUMMY2 }, { secret: 'DUMMY_TEST_PW_3' }, 'DUMMY_TEST_PW_4', { id: 5, secret: 7 }, null, { id: 'bad' }, 42, { id: 'e', secret: '' }];
+    const st0 = { autofill_dry_run: false, autofill_auto_on: false, autofill_saved_list: legacy, 'autofill_auto_list:kio.ac': legacy, 'autofill_auto_active:kio.ac': 'x2' };
+    const r = await openPage(browser, { store: st0 });
+    await r.goto(url('kio.ac', 'kio', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab');
+    for (const kind of ['auto', 'sel']) {
+      eq(JSON.stringify(await picks(r, kind)), JSON.stringify([MASK, MASK, MASK, MASK]), kind + ' 목록에서 읽은 개수/표시');
+    }
+    const shown = await ui.all(r);
+    assert(['기본비번1', '구버전'].every(function (x) { return shown.indexOf(x) === -1; }), '예전 별명이 화면에 나옴');
+    await ui.click(r, '.list-sel .pick', 2);   // 3번째(id 없던 항목) 클릭 → 입력
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
-    eq((await t(r)).accepted, DUMMY, '첫 항목이 사용되지 않음');
-    await r.ctx.close();
-    const legacy = { autofill_dry_run: false, autofill_auto_on: true }; legacy['autofill_password:kio.ac'] = DUMMY;
-    r = await openPage(browser, { store: legacy });
-    await r.goto(url('kio.ac', 'kio'));
-    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
-    eq((await t(r)).accepted, DUMMY, '예전 비밀번호로 입력되지 않음');
-    const moved = await ui.gm(r, 'autofill_auto_list:kio.ac');
-    eq(moved.length, 1, '목록으로 이전되지 않음'); eq(moved[0].name, '기본', '이전된 별명'); eq(moved[0].secret, DUMMY, '이전된 값');
-    assert(!(await ui.gm(r, 'autofill_password:kio.ac')), '예전 저장값이 남아 있음');
+    eq(await val(r), 'DUMMY_TEST_PW_3', '구버전 데이터 항목이 입력되지 않음');
+    await ui.click(r, '.list-auto .edit', 1); await ui.type(r, '.e-secret', 'DUMMY_TEST_PW_EDIT'); await ui.click(r, '.e-save');
+    const saved = await ui.gm(r, 'autofill_auto_list:kio.ac');
+    eq(saved.length, 4, '저장 개수'); eq(JSON.stringify(saved.map(function (x) { return Object.keys(x).sort().join(','); })), JSON.stringify(['id,secret', 'id,secret', 'id,secret', 'id,secret']), '저장 후 구조가 정리되지 않음');
+    eq(saved[1].secret, 'DUMMY_TEST_PW_EDIT', '수정 반영');
     assertClean(r); await r.ctx.close();
+    // 완전히 깨진 값(문자열/숫자)은 빈 목록으로 취급
+    const r2 = await openPage(browser, { store: { autofill_saved_list: 'oops', 'autofill_auto_list:kio.ac': 123, autofill_auto_on: true, autofill_dry_run: false } });
+    await r2.goto(url('kio.ac', 'kio'));
+    await sleep(1800);
+    await ui.click(r2, '.fab');
+    assert((await ui.text(r2, '.list-sel')).indexOf('비어 있어요') !== -1 && (await ui.text(r2, '.list-auto')).indexOf('비어 있어요') !== -1, '깨진 값이 빈 목록으로 처리되지 않음');
+    await ui.type(r2, '.auto-secret', DUMMY); await ui.click(r2, '.auto-add');
+    eq(JSON.stringify(await secretsOf(r2, 'auto')), JSON.stringify([DUMMY]), '깨진 값 위에 추가가 안 됨');
+    assertClean(r2); await r2.ctx.close();
   });
 
-  await test('(UI) 자동 실행 스위치가 OFF 이면 대표 항목이 있어도 자동으로 입력하지 않음', async function () {
+  // ============ 순차 자동 입력 (1번 → 2번 → 3번) ============
+  for (const s of SITES) {
+    await test('(순차) SPA: 1번 입력·제출 → 입력창이 남아 있어 2번 입력·제출 → 입력창이 사라지면 중단 (3번은 시도 안 함): ' + s.host, async function () {
+      const r = await openPage(browser, { store: seqStore(s.host) });
+      await r.goto(url(s.host, s.fx, 'ok=' + DUMMY2));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 9000 });
+      await sleep(3000);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '시도 순서/횟수');
+      eq(await r.page.$('#pw'), null, '성공했는데 입력창이 남아 있음');
+      const st = await t(r);
+      eq(st.submits, 2, '제출 횟수'); eq(st.wrong, 0, '잘못된 버튼 클릭');
+      assert(r.logs.some(function (l) { return l.indexOf('성공으로 보고 멈춥니다') !== -1; }), '성공 중단 로그가 없음');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(순차) 1번이 바로 성공하면 1번만 입력하고 중단', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'ok=' + DUMMY));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 6000 });
+    await sleep(3500);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY]), '시도 순서/횟수');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) SPA 에서 모두 틀리면: 정확히 목록 개수(3번)만 시도하고 완전히 멈춤 (무한 루프 없음)', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 12000 });
+    await sleep(4500);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify(SECRETS3), '시도 순서/횟수');
+    eq((await t(r)).submits, 3, '제출 횟수'); eq((await t(r)).input, 3, '입력 횟수');
+    assert(r.logs.some(function (l) { return l.indexOf('마지막 번호까지 모두 시도했습니다') !== -1; }), '마지막 번호 정지 로그가 없음');
+    assert((await ui.gm(r, 'autofill_dry_run')) === false, '설정이 바뀜');
+    eq(JSON.parse(await r.page.evaluate(function (k) { return sessionStorage.getItem(k); }, 'autofill_seq:/f/kio?ok=NOPE')).n, 3, '진행 기록');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) 새로고침 환경: 시도 기록(sessionStorage)으로 새로고침 후 1번을 반복하지 않고 다음 번호를 이어서 입력 → 3번 성공 시 중단', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'ok=' + SECRETS3[2] + '&reload=1'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 14000 });
+    await sleep(3500);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify(SECRETS3), '새로고침을 건너 시도한 순서(1번이 반복되면 안 됨)');
+    eq(await r.page.$('#pw'), null, '성공했는데 입력창이 남아 있음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) 새로고침 환경에서 모두 틀리면: 정확히 3번만 시도하고, 이후 새로고침해도 완전히 멈춤', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE&reload=1'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 14000 });
+    await sleep(4000);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify(SECRETS3), '시도 순서/횟수');
+    await r.page.reload({ waitUntil: 'domcontentloaded' }); await sleep(3000);
+    await r.page.reload({ waitUntil: 'domcontentloaded' }); await sleep(3000);
+    eq((await fxLog(r)).length, 3, '다 시도한 뒤 새로고침했는데 다시 시도함');
+    assert(r.logs.some(function (l) { return l.indexOf('모든 번호를 이미 시도했습니다') !== -1; }), '정지 로그가 없음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) 진행 기록: 최근 기록(1개 시도)은 2번부터 이어서 / 모두 시도한 기록은 중단 / 2분 지난 기록은 1번부터 다시', async function () {
+    const cases = [
+      { name: '이어서', prog: { n: 1, age: 0 }, expect: [DUMMY2, 'DUMMY_TEST_PW_3'] },
+      { name: '모두 시도', prog: { n: 3, age: 0 }, expect: [] },
+      { name: '오래됨', prog: { n: 3, age: 130000 }, expect: SECRETS3 }
+    ];
+    for (const c of cases) {
+      const r = await openPage(browser, { store: seqStore('kio.ac') });
+      await r.page.addInitScript(function (a) { if (!sessionStorage.getItem(a.k)) { sessionStorage.setItem(a.k, JSON.stringify({ n: a.n, t: Date.now() - a.age })); } }, { k: 'autofill_seq:/f/kio?ok=NOPE', n: c.prog.n, age: c.prog.age });
+      await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+      if (c.expect.length > 0) { await r.page.waitForFunction(function (n) { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= n; }, c.expect.length, { timeout: 12000 }); }
+      await sleep(c.expect.length > 0 ? 3500 : 2500);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify(c.expect), '[' + c.name + '] 시도 순서/횟수');
+      assertClean(r); await r.ctx.close();
+    }
+  });
+  await test('(순차) 테스트 모드 ON: 초록 테두리 + 예정 순서(1번 → 2번 → 3번)만 콘솔에 기록, 입력·제출·진행 기록 없음', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac', { autofill_dry_run: true }) });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+    await r.page.waitForFunction(function () { return getComputedStyle(document.getElementById('pw')).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 5000 });
+    await sleep(3000);
+    assert(r.logs.some(function (l) { return l.indexOf('1번 → 2번 → 3번') !== -1; }), '예정 순서 로그가 없음');
+    eq(await val(r), '', '테스트 모드인데 입력됨'); eq((await t(r)).submits, 0, '테스트 모드인데 제출됨'); eq((await fxLog(r)).length, 0, '제출 기록');
+    eq(await r.page.evaluate(function () { return Object.keys(sessionStorage).filter(function (k) { return k.indexOf('autofill_seq:') === 0; }).length; }), 0, '테스트 모드인데 진행 기록이 생김');
+    await ui.click(r, '.fab');
+    assert((await ui.text(r, '.status')).indexOf('1번 → 2번 → 3번') !== -1, '패널에 예정 순서가 없음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) 순서를 ▲▼ 로 바꾼 뒤 자동 실행을 켜면 바뀐 순서(2번째→3번째→1번째 항목)대로 시도', async function () {
     const r = await openPage(browser, { store: autoStore('kio.ac') });
-    await r.goto(url('kio.ac', 'kio'));
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
     await r.page.waitForSelector('#pw');
-    await sleep(2000);
-    eq(await val(r), '', '자동 실행이 OFF 인데 입력됨'); eq((await t(r)).submits, 0, '자동 실행이 OFF 인데 제출됨');
+    await ui.click(r, '.fab');
+    await ui.click(r, '.list-auto .down', 0); await ui.click(r, '.list-auto .up', 2);   // [2,3,1]
+    await ui.click(r, '.a-auto');                                                          // 자동 실행 ON → 지금 바로 시작
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 12000 });
+    await sleep(3000);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2, 'DUMMY_TEST_PW_3', DUMMY]), '바뀐 순서대로 시도하지 않음');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(순차) 개별 클릭은 순서와 상관없이 즉시 실행되고 진행 중인 순차 입력을 중단시킴', async function () {
+    const r = await openPage(browser, { store: seqStore('kio.ac') });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 6000 });
+    await ui.click(r, '.fab'); await ui.click(r, '.list-auto .pick', 2);   // 순차 진행 중 3번 항목을 직접 클릭
+    await sleep(500);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, 'DUMMY_TEST_PW_3']), '직접 클릭 항목이 즉시 제출되지 않음');
+    await sleep(4500);
+    eq((await fxLog(r)).length, 2, '직접 클릭 뒤에도 순차 입력이 계속됨');
+    assertClean(r); await r.ctx.close();
+  });
+  for (const sw of ['.a-auto', '.c-dry']) {
+    await test('(순차) 진행 중에 ' + (sw === '.a-auto' ? '자동 실행을 끄면' : '테스트 모드를 켜면') + ' 즉시 중단', async function () {
+      const r = await openPage(browser, { store: seqStore('kio.ac') });
+      await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 6000 });
+      await ui.click(r, '.fab'); await ui.click(r, sw);
+      await sleep(4500);
+      eq((await fxLog(r)).length, 1, '중단 후에도 계속 시도함');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(순차) 항목이 1개뿐이고 틀려도 1번만 시도 (무한 반복 없음), 자동 실행 OFF 면 시도 안 함', async function () {
+    let r = await openPage(browser, { store: seqStore('kio.ac', { 'autofill_auto_list:kio.ac': itemsOf([DUMMY]) }) });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 6000 });
+    await sleep(4000);
+    eq((await fxLog(r)).length, 1, '1개뿐인데 여러 번 시도함'); await r.ctx.close();
+    r = await openPage(browser, { store: seqStore('kio.ac', { autofill_auto_on: false }) });
+    await r.goto(url('kio.ac', 'kio', 'ok=NOPE'));
+    await sleep(2500);
+    eq((await fxLog(r)).length, 0, '자동 실행 OFF 인데 시도함');
     assertClean(r); await r.ctx.close();
   });
 
@@ -580,64 +700,40 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assertClean(r); await r.ctx.close();
   });
 
-  // ============ 👁️ / ✏️ / 🗑️ / 대표 선택: 입력이 실행되면 안 됨 ============
-  await test('(UI) 👁️ 보기/숨기기 [자동·선택 각각]: 평소엔 비밀번호가 안 보이고, 클릭 시 실제 비밀번호 표시 ↔ 다시 숨김, 패널을 닫으면 다시 숨김', async function () {
-    const r = await openPage(browser, { store: autoStore('kio.ac', listStore()) });
+  // ============ ▲▼ ✏️ 🗑️ 👁️ : 입력이 실행되면 안 됨 ============
+  await test('(UI) ▲ ▼ 👁️ ✏️ 🗑️ 버튼을 눌러도 비밀번호가 입력/제출되지 않음 (이벤트 번짐 방지)', async function () {
+    const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3) }) });
     await r.goto(url('kio.ac', 'kio', 'delay=300'));
     await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
     await ui.click(r, '.fab');
-    const lines = function (k) { return ui.texts(r, '.list-' + k + ' .secret-line'); };
-    eq((await lines('auto')).length + (await lines('sel')).length, 0, '처음부터 비밀번호 줄이 보임');
-    let all = await ui.all(r);
-    assert([DUMMY, DUMMY2, 'DUMMY_TEST_PW_3'].every(function (x) { return all.indexOf(x) === -1; }), '처음부터 비밀번호가 화면에 보임');
-    await ui.click(r, '.list-auto .eye', 2);
-    eq(JSON.stringify(await lines('auto')), JSON.stringify(['DUMMY_TEST_PW_3']), '자동 입력 3번째 항목 비밀번호가 보이지 않음');
-    await ui.click(r, '.list-sel .eye', 1);
-    eq(JSON.stringify(await lines('sel')), JSON.stringify([DUMMY2]), '선택 입력 2번째 항목 비밀번호가 보이지 않음');
-    await ui.click(r, '.list-auto .eye', 2);
-    eq((await lines('auto')).length, 0, '자동 입력 비밀번호가 다시 숨겨지지 않음');
-    await ui.click(r, '.close'); await ui.click(r, '.fab');   // 선택 입력 항목은 펼친 채로 닫았다 열기
-    eq((await lines('sel')).length, 0, '패널을 닫았다 열었는데 비밀번호가 계속 보임');
-    await sleep(800);
-    eq(await val(r), '', '👁️ 를 눌렀는데 입력창에 입력됨'); eq((await t(r)).submits, 0, '👁️ 를 눌렀는데 제출됨'); eq((await t(r)).input, 0, '👁️ 를 눌렀는데 입력 이벤트 발생');
-    assertClean(r); await r.ctx.close();
-  });
-
-  await test('(UI) ✏️ 수정 · 🗑️ 삭제 · 대표 라디오 · 👁️ 를 눌러도 비밀번호가 입력/제출되지 않음 (이벤트 번짐 방지)', async function () {
-    const r = await openPage(browser, { store: autoStore('kio.ac', listStore()) });
-    await r.goto(url('kio.ac', 'kio', 'delay=300'));
-    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
-    await ui.click(r, '.fab');
+    await ui.click(r, '.list-auto .down', 0); await ui.click(r, '.list-auto .up', 1);
     await ui.click(r, '.list-auto .eye', 0);
     await ui.click(r, '.list-auto .edit', 0); await ui.click(r, '.e-cancel');
-    await ui.click(r, '.list-auto .radio', 2);
     await ui.click(r, '.list-auto .del', 0);
     await ui.click(r, '.list-sel .eye', 0);
     await ui.click(r, '.list-sel .edit', 0); await ui.click(r, '.e-save');
     await ui.click(r, '.list-sel .del', 0);
     await sleep(1500);
     eq(await val(r), '', '보조 버튼을 눌렀는데 입력창에 입력됨'); eq((await t(r)).submits, 0, '보조 버튼을 눌렀는데 제출됨'); eq((await t(r)).input, 0, '입력 이벤트 발생');
-    eq((await ui.gm(r, 'autofill_auto_list:kio.ac')).length, 2, '삭제 동작'); eq((await ui.gm(r, 'autofill_saved_list')).length, 1, '삭제 동작');
-    eq(await ui.gm(r, 'autofill_auto_active:kio.ac'), 'a3', '대표 라디오 동작');
+    eq((await secretsOf(r, 'auto')).length, 2, '삭제 동작'); eq((await secretsOf(r, 'sel')).length, 2, '삭제 동작');
     assertClean(r); await r.ctx.close();
   });
 
   // ============ 클릭 즉시 입력: 자동 입력 목록 항목 ============
   for (const s of SITES) {
-    await test('(UI) 자동 입력 목록 항목 클릭 → 즉시 입력 + 확인 클릭 1회 (대표가 아닌 항목도, 자동 실행 OFF 에서도, 연타해도 1회): ' + s.host, async function () {
+    await test('(UI) 자동 입력 목록 항목 클릭 → 즉시 입력 + 확인 클릭 1회 (순서와 무관하게 3번 항목도, 자동 실행 OFF 에서도, 연타해도 1회): ' + s.host, async function () {
       const r = await openPage(browser, { store: autoStore(s.host) });
       await r.goto(url(s.host, s.fx, 'delay=300'));
       await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && e.getClientRects().length > 0; }, null, { timeout: 5000 });
       await sleep(600);
       eq(await val(r), '', '클릭 전에 입력됨');
       await ui.click(r, '.fab');
-      await ui.click(r, '.list-auto .pick', 2); await ui.click(r, '.list-auto .pick', 2);   // 대표(a2)가 아닌 3번째 항목, 연타
+      await ui.click(r, '.list-auto .pick', 2); await ui.click(r, '.list-auto .pick', 2);   // 3번 항목, 연타
       await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
       await sleep(1800);
       const st = await t(r);
       eq(await val(r), 'DUMMY_TEST_PW_3', '클릭한 항목의 비밀번호가 입력되지 않음'); eq(st.accepted, 'DUMMY_TEST_PW_3', '프레임워크가 값을 인정하지 않음');
       eq(st.submits, 1, '확인 클릭이 1회가 아님'); eq(st.wrong, 0, '잘못된 버튼 클릭');
-      eq(await ui.gm(r, 'autofill_auto_active:' + s.host), 'a2', '항목 클릭으로 대표가 바뀜');
       assertClean(r); await r.ctx.close();
     });
   }
@@ -694,58 +790,63 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     }
   });
 
-  // ============ 가독성: 글씨 크기 / 레이아웃 ============
+  // ============ 가독성: 글씨 크기 통일(--ui-font-size) / 레이아웃 ============
   for (const theme of ['light', 'dark']) {
-    await test('(UI) 가독성 [' + theme + ']: 섹션 제목 18~19px 굵게, 주요 버튼 16~17px + 넉넉한 여백, 입력창·보조 버튼 모두 15px 이상, 패널 폭·스크롤·오른쪽 하단 배치 유지', async function () {
-      const r = await openPage(browser, { store: autoStore('kio.ac', listStore({ autofill_theme: theme })) });
+    await test('(UI) 글씨 크기 통일 [' + theme + ']: --ui-font-size = 15px(기존 "추가" 영역 크기), 제목·버튼·목록·입력창 등 패널 안 모든 요소가 동일, 패널 폭·스크롤·오른쪽 하단 배치 유지', async function () {
+      const r = await openPage(browser, { store: autoStore('kio.ac', { autofill_saved_list: itemsOf(SECRETS3), autofill_theme: theme }) });
       await r.goto(url('kio.ac', 'kio', 'delay=20000'));
       await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
       await ui.click(r, '.fab');
       await ui.click(r, '.list-sel .edit', 0);      // 수정 칸도 검사 대상에 포함
-      await ui.click(r, '.list-auto .eye', 0);      // 비밀번호 줄도 검사 대상에 포함
+      await ui.click(r, '.list-auto .eye', 0);      // 펼친 비밀번호도 검사 대상에 포함
       const info = await r.page.evaluate(function () {
-        var root = window.__shadows[0], panel = root.querySelector('.panel');
-        function cs(sel, idx) { return getComputedStyle(root.querySelectorAll(sel)[idx || 0]); }
-        var small = [];
+        var root = window.__shadows[0], panel = root.querySelector('.panel'), wrap = root.querySelector('.wrap');
+        function fs(sel, idx) { return getComputedStyle(root.querySelectorAll(sel)[idx || 0]).fontSize; }
+        var sizes = {}, details = [];
         Array.prototype.forEach.call(panel.querySelectorAll('*'), function (e) {
           var own = Array.prototype.some.call(e.childNodes, function (n) { return n.nodeType === 3 && n.textContent.trim(); });
-          if (own || e.tagName === 'INPUT' || e.tagName === 'BUTTON') { var fs = parseFloat(getComputedStyle(e).fontSize); if (fs < 15) { small.push(e.className + ':' + fs); } }
+          if (own || e.tagName === 'INPUT' || e.tagName === 'BUTTON') { var f = getComputedStyle(e).fontSize; sizes[f] = (sizes[f] || 0) + 1; if (f !== '15px') { details.push(e.tagName + '.' + e.className + ':' + f); } }
         });
         var pr = panel.getBoundingClientRect(), fr = root.querySelector('.fab').getBoundingClientRect(), host = document.querySelector('[data-autofill-host]').getBoundingClientRect();
         return {
-          toggleSize: [cs('.toggle-auto').fontSize, cs('.toggle-sel').fontSize], toggleWeight: cs('.toggle-auto').fontWeight,
-          pick: [cs('.pick').fontSize, parseFloat(cs('.pick').paddingTop)], clip: [cs('.clip').fontSize, parseFloat(cs('.clip').paddingTop)],
-          inputs: ['.auto-name', '.auto-secret', '.sel-name', '.sel-secret', '.e-name', '.e-secret'].map(function (q) { return parseFloat(cs(q).fontSize); }),
-          small: small, panelW: pr.width, panelRight: pr.right, fabRight: fr.right, overflowY: getComputedStyle(panel).overflowY, maxH: getComputedStyle(panel).maxHeight,
-          rightGap: window.innerWidth - host.right, bottomGap: window.innerHeight - host.bottom, theme: root.querySelector('.wrap').getAttribute('data-theme')
+          variable: getComputedStyle(wrap).getPropertyValue('--ui-font-size').trim(), sizes: sizes, details: details,
+          addInput: fs('.auto-secret'), addBtn: fs('.auto-add'),
+          samples: { toggle: fs('.toggle-auto'), clip: fs('.clip'), pick: fs('.pick'), num: fs('.num'), head: fs('.title'), theme: fs('.theme'), icon: fs('.eye'), edit: fs('.e-secret'), status: fs('.status'), label: fs('label.sw span'), selInput: fs('.sel-secret') },
+          panelW: pr.width, panelRight: pr.right, fabRight: fr.right, overflowY: getComputedStyle(panel).overflowY, maxH: getComputedStyle(panel).maxHeight,
+          rightGap: window.innerWidth - host.right, bottomGap: window.innerHeight - host.bottom, theme: wrap.getAttribute('data-theme'),
+          rowsFit: Array.prototype.every.call(root.querySelectorAll('.row'), function (row) { return row.scrollWidth <= row.clientWidth + 1; }),
+          pickW: root.querySelector('.list-auto .pick').getBoundingClientRect().width
         };
       });
       eq(info.theme, theme, '테마');
-      info.toggleSize.forEach(function (x) { assert(x === '18px' || x === '19px', '섹션 제목 글씨 크기: ' + x); });
-      assert(Number(info.toggleWeight) >= 600, '섹션 제목이 굵지 않음: ' + info.toggleWeight);
-      [info.pick, info.clip].forEach(function (p) { assert(p[0] === '16px' || p[0] === '17px', '주요 버튼 글씨 크기: ' + p[0]); assert(p[1] >= 8, '주요 버튼 상하 여백 부족: ' + p[1]); });
-      info.inputs.forEach(function (x) { assert(x >= 15, '입력창 글씨가 작음: ' + x); });
-      eq(info.small.length, 0, '15px 보다 작은 글씨가 있음: ' + info.small.join(', '));
+      eq(info.variable, '15px', '--ui-font-size 값');
+      eq(info.addInput, '15px', '"추가" 영역 입력칸 크기'); eq(info.addBtn, '15px', '"추가" 버튼 크기');
+      Object.keys(info.samples).forEach(function (k) { eq(info.samples[k], '15px', k + ' 글씨 크기가 통일되지 않음'); });
+      eq(JSON.stringify(Object.keys(info.sizes)), JSON.stringify(['15px']), '패널 안에 15px 이 아닌 글씨가 있음: ' + info.details.join(', '));
       eq(info.panelW, 380, '패널 폭'); eq(info.overflowY, 'auto', '세로 스크롤'); eq(info.maxH, '640px', '패널 최대 높이(화면 높이 - 80px)');
       assert(Math.abs(info.panelRight - info.fabRight) <= 1, '패널이 오른쪽 정렬이 아님');
       assert(Math.abs(info.rightGap - 16) <= 1 && Math.abs(info.bottomGap - 16) <= 1, '오른쪽 하단 배치가 깨짐');
+      eq(info.rowsFit, true, '한 줄이 패널 폭을 넘침'); assert(info.pickW >= 80, '비밀번호 버튼이 너무 좁음: ' + info.pickW);
       assertClean(r); await r.ctx.close();
     });
   }
-  await test('(UI) 항목이 많아도(자동 20 + 선택 20) 패널은 화면 안에 머물고 안에서 스크롤됨, 항목 버튼이 잘리지 않음', async function () {
-    const many = []; for (let i = 1; i <= 20; i++) { many.push({ id: 'm' + i, name: '아주긴별명번호' + i, secret: DUMMY }); }
+  await test('(UI) 항목이 많아도(자동 20 + 선택 20) 패널은 화면 안에 머물고 안에서 스크롤됨, 줄이 폭을 넘치지 않음, 펼친 긴 비밀번호는 줄바꿈', async function () {
+    const many = []; for (let i = 1; i <= 20; i++) { many.push({ id: 'm' + i, secret: DUMMY + '_' + 'x'.repeat(30) + i }); }
     const st0 = { autofill_dry_run: false, autofill_auto_on: false, autofill_saved_list: many }; st0['autofill_auto_list:kio.ac'] = many;
     const r = await openPage(browser, { store: st0, viewport: { width: 400, height: 600 } });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab');
+    await ui.click(r, '.list-sel .eye', 0); await ui.click(r, '.list-auto .eye', 0);   // 긴 비밀번호 펼치기
     const info = await r.page.evaluate(function () {
       var root = window.__shadows[0], p = root.querySelector('.panel'), b = p.getBoundingClientRect();
-      var rows = Array.prototype.map.call(root.querySelectorAll('.list-sel .row'), function (row) { return row.scrollWidth <= row.clientWidth + 1; });
-      return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, vw: window.innerWidth, scrollable: p.scrollHeight > p.clientHeight, rowsFit: rows.every(Boolean), horiz: p.scrollWidth <= p.clientWidth + 1 };
+      var rows = Array.prototype.map.call(root.querySelectorAll('.row'), function (row) { return row.scrollWidth <= row.clientWidth + 1; });
+      var longPick = root.querySelector('.list-sel .pick.revealed');
+      return { top: b.top, left: b.left, right: b.right, vw: window.innerWidth, scrollable: p.scrollHeight > p.clientHeight, rowsFit: rows.every(Boolean), horiz: p.scrollWidth <= p.clientWidth + 1, wraps: longPick.scrollHeight > 40, fullText: longPick.textContent.length };
     });
     assert(info.top >= 0 && info.left >= 0 && info.right <= info.vw, '패널이 화면 밖으로 나감');
     eq(info.scrollable, true, '항목이 많은데 패널 안에서 스크롤되지 않음'); eq(info.rowsFit, true, '항목 줄이 패널 폭을 넘침'); eq(info.horiz, true, '가로로 넘침');
+    eq(info.wraps, true, '펼친 긴 비밀번호가 줄바꿈되지 않음'); assert(info.fullText > 40, '긴 비밀번호가 전부 표시되지 않음');
     assertClean(r); await r.ctx.close();
   });
   await test('(UI) 미니멀: 긴 안내문/설명(.hint)·배지가 없고, 빈 패널의 글자 수가 적음', async function () {
@@ -754,8 +855,6 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     const info = await r.page.evaluate(function () { var root = window.__shadows[0]; return { hints: root.querySelectorAll('.hint, .badge').length, len: root.querySelector('.panel').textContent.length }; });
     eq(info.hints, 0, '설명/배지 요소가 남아 있음'); assert(info.len <= 130, '패널 글자가 너무 많음: ' + info.len);
-    const all = await ui.all(r);
-    ['누르면 바로', '비밀번호 창이 뜰 때', '화면에 나오지 않아요', '실제로 입력하고'].forEach(function (p) { assert(all.indexOf(p) === -1, '불필요한 안내문이 남아 있음: ' + p); });
     assertClean(r); await r.ctx.close();
   });
 
@@ -824,7 +923,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   const CONTRAST = function () {
     function lum(c) { var m = c.match(/[\d.]+/g).map(Number).slice(0, 3).map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; }
     var root = window.__shadows[0]; var out = {};
-    [['panel', '.panel', '.panel'], ['status', '.status', '.status'], ['pick', '.pick', '.pick'], ['btn', '.add', '.add'], ['icon', '.icon', '.icon'], ['clip', '.clip', '.clip'], ['secret-line', '.secret-line', '.panel'], ['theme', '.theme', '.theme'], ['close', '.close', '.close'], ['input', '.auto-secret', '.auto-secret'], ['toggle', '.toggle-auto', '.panel'], ['empty', '.empty', '.panel']].forEach(function (p) {
+    [['panel', '.panel', '.panel'], ['status', '.status', '.status'], ['pick', '.pick', '.pick'], ['btn', '.add', '.add'], ['icon', '.icon', '.icon'], ['clip', '.clip', '.clip'], ['revealed', '.pick.revealed', '.pick.revealed'], ['theme', '.theme', '.theme'], ['close', '.close', '.close'], ['input', '.auto-secret', '.auto-secret'], ['toggle', '.toggle-auto', '.panel'], ['empty', '.empty', '.panel']].forEach(function (p) {
       var fg = lum(getComputedStyle(root.querySelector(p[1])).color), bg = lum(getComputedStyle(root.querySelector(p[2])).backgroundColor);
       var hi = Math.max(fg, bg), lo = Math.min(fg, bg); out[p[0]] = (hi + 0.05) / (lo + 0.05);
     });

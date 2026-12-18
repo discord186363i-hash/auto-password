@@ -19,9 +19,11 @@
 //  1) 허용된 4개 사이트인지 한 번 더 확인합니다. (아니면 아무것도 안 하고 종료)
 //  2) 화면 왼쪽 하단에 🔑 아이콘을 띄웁니다. (Shadow DOM 으로 사이트 디자인과 완전히 분리)
 //     누르면 패널이 열립니다.
-//       [자동 입력] 이 사이트 전용 비밀번호 목록 + 대표 1개 지정 (자동 실행 ON 이면 대표 항목을 1번만 자동 입력)
+//       [자동 입력] 이 사이트 전용 비밀번호 목록(1. 2. 3. ... ▲▼ 로 순서 변경). 자동 실행 ON 이면
+//                   1번 → 2번 → 3번 순서로 입력·제출하다가, 입력창이 사라지면 성공으로 보고 멈춥니다.
+//                   마지막 번호까지 시도하면 반드시 멈춥니다. (새로고침돼도 sessionStorage 로 이어서 진행)
 //       [선택 입력] 자주 쓰는 비밀번호 목록 (모든 사이트 공통)
-//       두 목록 모두: 별명 버튼 클릭 = 즉시 입력 + 확인 버튼 클릭, 👁️ 보기 / ✏️ 수정 / 🗑️ 삭제, 접기/펼치기
+//       두 목록 모두: 비밀번호 버튼(••••••) 클릭 = 즉시 입력 + 확인 클릭, 👁️ 보기 / ✏️ 수정 / 🗑️ 삭제, 접기/펼치기
 //       [하단]  테스트 모드(기본 ON): 초록 테두리만 표시하고 입력/제출은 하지 않음
 //  3) 비밀번호 입력창이 늦게 나타나도 MutationObserver 로 기다렸다가 찾습니다.
 //  ※ 비밀번호는 코드에 적혀 있지 않고, 브라우저 내부 저장소(GM_setValue)에만 저장됩니다.
@@ -68,7 +70,6 @@
   // 브라우저 내부 저장소에 쓰는 이름표(키)입니다.
   const KEY_PASSWORD_PREFIX = 'autofill_password:'; // (예전 버전) 사이트별 단일 비밀번호 — 새 목록으로 자동 이전됨
   const KEY_AUTO_LIST_PREFIX = 'autofill_auto_list:';     // 사이트별 자동 입력 비밀번호 목록 (뒤에 사이트 주소가 붙음)
-  const KEY_AUTO_ACTIVE_PREFIX = 'autofill_auto_active:'; // 사이트별 자동 입력 대표(활성) 항목 번호표
   const KEY_DRY_RUN = 'autofill_dry_run';           // 테스트 모드 ON/OFF (저장된 값이 없으면 ON)
   const KEY_AUTO_ON = 'autofill_auto_on';           // 자동 입력 ON/OFF (저장된 값이 없으면 OFF)
   const KEY_LIST = 'autofill_saved_list';           // 선택 입력용 비밀번호 목록 (별명 + 비밀번호)
@@ -79,11 +80,11 @@
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
   const SUBMIT_DELAY_MS = 300;           // 입력 후 제출 버튼을 누르기 전 기다리는 시간(0.3초)
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
-  const RETRY_GUARD_MS = 30000;          // 같은 주소에서 30초 안에 다시 "자동" 입력하지 않음
-  const GUARD_KEY_PREFIX = 'autofill_guard:'; // 새로고침 반복 입력 방지용 표시 이름
-  // 아래 3개는 선택 입력 목록의 안전한 입력 길이 제한입니다.
+  const SEQ_KEY_PREFIX = 'autofill_seq:'; // 순차 자동 입력 진행 상황을 기록하는 sessionStorage 이름표 (뒤에 현재 주소가 붙음)
+  const SEQ_WAIT_MS = 1400;              // 한 번 입력·제출한 뒤 결과를 기다리는 시간(1.4초) — 입력창이 사라졌는지 확인
+  const SEQ_TTL_MS = 120000;             // 진행 기록 유효 시간(2분). 이 시간이 지나면 처음(1번)부터 다시 시작 가능
+  // 아래 2개는 목록의 안전한 개수/길이 제한입니다. (자동 입력은 목록 개수를 넘어 시도하지 않음)
   const LIST_MAX_ITEMS = 20;             // 선택 입력 목록에 넣을 수 있는 최대 개수
-  const NAME_MAX_LENGTH = 20;            // 별명 최대 글자 수
   const SECRET_MAX_LENGTH = 200;         // 비밀번호 최대 글자 수
 
   // ===== 1. 도메인 검사 =====
@@ -108,7 +109,7 @@
   let scanTimer = null;       // 너무 자주 검사하지 않도록 쓰는 타이머
   let watchTimer = null;      // 감시 제한 시간 타이머
   let manualBusy = false;     // 선택 입력 처리 중이면 true (연타로 두 번 실행되는 것을 막음)
-  const processed = new WeakSet(); // 이미 "실제 입력"까지 끝낸 입력창 목록
+  let seqToken = 0;           // 순차 자동 입력의 "현재 번호표". 바뀌면 진행 중이던 순차 입력은 즉시 중단됨
   const highlighted = [];     // 초록 테두리를 표시한 입력창 목록 (테스트 모드를 끌 때 원래대로 돌리기 위함)
   let ui = null;              // 패널 화면 요소 모음 (buildUi 가 채움)
   const revealed = new Set(); // 👁️ 로 "보기" 상태로 열어 둔 항목의 id. 패널을 닫으면 비워짐
@@ -179,17 +180,22 @@
     return KEY_AUTO_LIST_PREFIX + location.hostname;
   }
 
-  // 이 사이트 전용 "대표(활성) 항목" 저장 이름표입니다.
-  function autoActiveKey() {
-    return KEY_AUTO_ACTIVE_PREFIX + location.hostname;
-  }
-
-  // 저장소에서 꺼낸 목록에서 형태가 올바른 항목(id, 별명, 비밀번호)만 남깁니다.
+  // 저장소에서 꺼낸 목록을 안전한 형태 {id, secret} 로 정리합니다.
+  // 예전 버전(별명/label 포함, id 없음, 글자만 저장 등)의 데이터도 오류 없이 읽고, 비밀번호만 가져옵니다.
   function cleanItems(raw) {
     if (!Array.isArray(raw)) { return []; }
-    return raw.filter(function (item) {
-      return item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.secret === 'string';
+    const result = [];
+    raw.forEach(function (item, index) {
+      // 비밀번호 글자만 저장돼 있던 경우
+      if (typeof item === 'string') {
+        if (item) { result.push({ id: 'n' + index, secret: item }); }
+        return;
+      }
+      // 객체가 아니거나 비밀번호가 없으면 건너뜁니다. (별명/label 은 읽지 않고 버림)
+      if (!item || typeof item !== 'object' || typeof item.secret !== 'string' || !item.secret) { return; }
+      result.push({ id: (typeof item.id === 'string' && item.id) ? item.id : 'n' + index, secret: item.secret });
     });
+    return result;
   }
 
   // 선택 입력용 비밀번호 목록(모든 사이트 공통)을 꺼냅니다. 형태가 이상하면 빈 목록으로 취급합니다.
@@ -202,8 +208,8 @@
     GM_setValue(KEY_LIST, list);
   }
 
-  // 자동 입력 목록(이 사이트 전용)을 꺼냅니다.
-  // 예전 버전에서 저장한 "단일 비밀번호"가 있으면 목록의 첫 항목("기본")으로 한 번만 옮겨 담습니다.
+  // 자동 입력 목록(이 사이트 전용, 순서가 곧 입력 순서)을 꺼냅니다.
+  // 예전 버전에서 저장한 "단일 비밀번호"가 있으면 목록의 첫 항목으로 한 번만 옮겨 담습니다.
   function getAutoList() {
     // 이 사이트의 자동 입력 목록을 저장소에서 꺼냅니다. (아직 없으면 null)
     const raw = GM_getValue(autoListKey(), null);
@@ -211,10 +217,9 @@
     // 예전 단일 비밀번호가 있는지 확인합니다.
     const legacy = GM_getValue(passwordKey(), '');
     if (!legacy) { return []; }
-    // 목록으로 옮기고, 그 항목을 대표로 지정한 뒤, 예전 값은 비웁니다.
-    const migrated = [{ id: 'a-legacy', name: '기본', secret: legacy }];
+    // 목록으로 옮기고, 예전 값은 비웁니다.
+    const migrated = [{ id: 'a-legacy', secret: legacy }];
     GM_setValue(autoListKey(), migrated);
-    GM_setValue(autoActiveKey(), migrated[0].id);
     GM_setValue(passwordKey(), '');
     return migrated;
   }
@@ -224,20 +229,22 @@
     GM_setValue(autoListKey(), list);
   }
 
-  // 대표(활성) 항목을 돌려줍니다. 지정된 항목이 없거나 사라졌으면 목록의 첫 항목, 목록이 비었으면 null.
-  function getActiveItem() {
-    // 목록과, 저장해 둔 대표 번호표를 가져옵니다.
+  // 자동 입력 목록에서 항목 하나를 위(-1) 또는 아래(+1)로 한 칸 옮깁니다. 바뀐 순서는 바로 저장됩니다.
+  function moveItem(id, step) {
     const list = getAutoList();
-    const id = GM_getValue(autoActiveKey(), '');
+    // 지금 위치와 옮길 위치를 계산합니다.
+    let from = -1;
     for (let i = 0; i < list.length; i++) {
-      if (list[i].id === id) { return list[i]; }
+      if (list[i].id === id) { from = i; }
     }
-    return list.length > 0 ? list[0] : null;
-  }
-
-  // 대표(활성) 항목을 바꿉니다.
-  function setActiveId(id) {
-    GM_setValue(autoActiveKey(), id);
+    const to = from + step;
+    // 맨 위/맨 아래를 넘어서 옮기려 하면 아무것도 하지 않습니다.
+    if (from < 0 || to < 0 || to >= list.length) { return; }
+    // 두 항목의 자리를 맞바꾸고 저장합니다.
+    const moved = list[from];
+    list[from] = list[to];
+    list[to] = moved;
+    saveAutoList(list);
   }
 
   // "auto"(자동 입력) 또는 "sel"(선택 입력) 목록을 꺼내고 저장하는 함수 한 쌍을 돌려줍니다.
@@ -257,21 +264,30 @@
 
   // ===== 5. 새로고침 반복 입력 방지 =====
 
-  // 같은 주소에서 방금(30초 안에) 이미 "자동" 입력했는지 확인합니다.
-  // 비밀번호가 틀려서 페이지가 새로고침되어도 계속 재시도하지 않게 막는 장치입니다.
-  function recentlyFilled() {
+  // 이 주소(경로+쿼리) 전용 "순차 자동 입력 진행 기록" 이름표를 만듭니다.
+  function seqKey() {
+    return SEQ_KEY_PREFIX + location.pathname + location.search;
+  }
+
+  // 이 주소에서 지금까지 몇 번째까지 시도했는지(=다음에 시도할 번호의 위치) 읽습니다.
+  // 기록이 없거나 너무 오래됐거나(2분) 이상하면 0(처음부터)입니다. 기록에는 비밀번호가 들어 있지 않습니다.
+  function readSeqProgress() {
     try {
-      const saved = Number(window.sessionStorage.getItem(GUARD_KEY_PREFIX + location.pathname + location.search));
-      return saved > 0 && Date.now() - saved < RETRY_GUARD_MS;
+      const raw = window.sessionStorage.getItem(seqKey());
+      if (!raw) { return 0; }
+      const info = JSON.parse(raw);
+      if (!info || typeof info.n !== 'number' || typeof info.t !== 'number') { return 0; }
+      if (Date.now() - info.t > SEQ_TTL_MS) { return 0; }
+      return Math.max(0, Math.floor(info.n));
     } catch (e) {
-      return false;
+      return 0;
     }
   }
 
-  // "이 주소에서 방금 입력했음" 이라고 현재 시각을 기록합니다.
-  function markFilled() {
+  // "n 개를 시도했음" 이라고 기록합니다. (페이지가 새로고침돼도 이어서 진행하기 위함)
+  function writeSeqProgress(n) {
     try {
-      window.sessionStorage.setItem(GUARD_KEY_PREFIX + location.pathname + location.search, String(Date.now()));
+      window.sessionStorage.setItem(seqKey(), JSON.stringify({ n: n, t: Date.now() }));
     } catch (e) {
       // 저장이 막혀 있어도 동작에는 문제 없으므로 무시합니다.
     }
@@ -303,19 +319,17 @@
   }
 
   // 입력창이 지금 사용 가능한 상태인지 확인합니다. (비활성/읽기전용/로그인 폼 제외)
-  // skipProcessed 가 true 면 "이미 입력을 끝낸 입력창"도 제외합니다. (자동 입력용)
-  function isUsable(el, skipProcessed) {
-    if (skipProcessed && processed.has(el)) { return false; }
+  function isUsable(el) {
     return !el.disabled && !el.readOnly && isVisible(el) && !looksLikeAccountForm(el);
   }
 
   // 페이지에서 사용 가능한 첫 번째 비밀번호 입력창을 찾습니다. 없으면 null.
-  function findPasswordInput(skipProcessed) {
+  function findPasswordInput() {
     // 사이트 규칙의 선택자에 맞는 모든 입력창을 모은 뒤, 사용 가능한 첫 번째만 고릅니다.
     // (document.querySelectorAll 은 우리 패널 안쪽은 보지 못하므로 패널의 칸을 잘못 고를 일이 없습니다)
     const list = document.querySelectorAll(currentRule().inputSelector);
     for (let i = 0; i < list.length; i++) {
-      if (isUsable(list[i], skipProcessed)) { return list[i]; }
+      if (isUsable(list[i])) { return list[i]; }
     }
     return null;
   }
@@ -377,9 +391,13 @@
   }
 
   // 제출 버튼을 누릅니다. 버튼이 아직 비활성이면 잠시 후 다시 확인합니다. (최대 5번)
-  function trySubmit(input, attempt) {
+  // onDone(true/false) 를 주면 "제출했는지" 결과를 알려 줍니다. (순차 자동 입력이 다음 단계로 넘어갈 때 사용)
+  function trySubmit(input, attempt, onDone) {
+    // 결과를 알려 주는 도우미 (콜백이 있을 때만 호출)
+    const report = function (ok) { if (onDone) { onDone(ok); } };
     if (!input.isConnected) {
       log('입력창이 사라져서 제출을 건너뜁니다.');
+      report(false);
       return;
     }
     const button = findSubmitButton(input);
@@ -389,25 +407,29 @@
       if (input.form && typeof input.form.requestSubmit === 'function') {
         input.form.requestSubmit();
         log('제출 버튼이 없어 form 제출을 실행했습니다.');
+        report(true);
       } else {
         log('제출 버튼을 찾지 못했습니다. 직접 눌러 주세요.');
         setStatus('확인 버튼을 찾지 못했어요. 직접 눌러 주세요.');
+        report(false);
       }
       return;
     }
     // 버튼이 아직 눌릴 수 없는 상태(회색)라면 조금 기다렸다가 다시 확인합니다.
     if (button.disabled || button.getAttribute('aria-disabled') === 'true') {
       if (attempt < SUBMIT_MAX_TRIES) {
-        setTimeout(function () { trySubmit(input, attempt + 1); }, SUBMIT_DELAY_MS);
+        setTimeout(function () { trySubmit(input, attempt + 1, onDone); }, SUBMIT_DELAY_MS);
       } else {
         log('제출 버튼이 계속 비활성이라 누르지 않았습니다.');
         setStatus('확인 버튼이 비활성이라 누르지 못했어요.');
+        report(false);
       }
       return;
     }
     button.click(); // 사람이 누른 것과 같은 클릭 (딱 1번)
     log('제출 버튼을 눌렀습니다.');
     setStatus('입력하고 확인 버튼을 눌렀어요.');
+    report(true);
   }
 
   // ===== 8. 자동 입력 (구역 A) =====
@@ -420,47 +442,112 @@
     if (watchTimer !== null) { clearTimeout(watchTimer); watchTimer = null; }
   }
 
-  // 자동으로 찾은 비밀번호 입력창 하나를 처리합니다. (테스트 모드면 표시만, 일반 모드면 입력+제출)
+  // 진행 중인 순차 자동 입력을 즉시 중단시킵니다. (번호표를 바꿔서, 남아 있던 예약 동작이 모두 무효가 됨)
+  function cancelSequence() {
+    seqToken++;
+  }
+
+  // 순서 표기 글자를 만듭니다. (예: 3개면 "1번 → 2번 → 3번") — 비밀번호는 들어 있지 않습니다.
+  function orderText(count) {
+    const parts = [];
+    for (let i = 1; i <= count; i++) { parts.push(i + '번'); }
+    return parts.length > 0 ? parts.join(' → ') : '(없음)';
+  }
+
+  // 목록의 비밀번호를 "1번 → 2번 → 3번" 순서대로 입력·제출합니다. (startIndex 번째부터 시작)
+  // 한 번 시도한 뒤 입력창이 사라졌으면 성공으로 보고 멈추고, 그대로 남아 있으면 다음 번호로 넘어갑니다.
+  // 마지막 번호까지 시도하면 반드시 멈춥니다. (목록 개수보다 많이 시도하지 않음)
+  function runSequence(list, startIndex) {
+    const token = ++seqToken;          // 이 번호표가 바뀌면(사용자가 직접 누르거나 설정을 바꾸면) 즉시 중단
+    // 목록 개수 = 시도할 최대 횟수 (이보다 많이 시도하지 않음)
+    const total = list.length;
+
+    // i 번째(0부터) 비밀번호를 입력하고 제출한 뒤, 결과를 기다립니다.
+    function attempt(i) {
+      if (token !== seqToken) { return; }
+      const el = findPasswordInput();
+      // 입력창이 없으면(이미 성공했거나 창이 닫힘) 더 할 일이 없습니다.
+      if (!el) {
+        log('비밀번호 입력창이 없어 순차 입력을 멈춥니다.');
+        return;
+      }
+      writeSeqProgress(i + 1);        // 새로고침돼도 이어서 진행하도록, 제출 "전에" 먼저 기록
+      fillInput(el, list[i].secret);  // i 번째 비밀번호 입력 (값은 로그에 남기지 않음)
+      log((i + 1) + '번째 비밀번호를 입력했습니다. (' + (i + 1) + '/' + total + ')');
+      setStatus('자동 입력 ' + (i + 1) + '/' + total + '번째를 입력했어요.');
+      setTimeout(function () {
+        if (token !== seqToken) { return; }
+        trySubmit(el, 1, function (submitted) {
+          if (token !== seqToken) { return; }
+          // 제출하지 못했다면 다음 번호로 넘어가지 않고 멈춥니다.
+          if (!submitted) { log('제출하지 못해 순차 입력을 멈춥니다.'); return; }
+          // 제출 결과를 잠시 기다렸다가 확인합니다.
+          setTimeout(function () { afterWait(i); }, SEQ_WAIT_MS);
+        });
+      }, SUBMIT_DELAY_MS);
+    }
+
+    // 기다린 뒤: 입력창이 사라졌으면 성공으로 보고 중단, 남아 있으면 다음 번호로 진행합니다.
+    function afterWait(i) {
+      if (token !== seqToken) { return; }
+      if (findPasswordInput() === null) {
+        log('입력창이 사라져 성공으로 보고 멈춥니다.');
+        setStatus('성공한 것 같아요. 자동 입력을 멈췄어요.');
+        return;
+      }
+      // 마지막 번호까지 모두 시도했다면 완전히 멈춥니다. (무한 반복 방지)
+      if (i + 1 >= total) {
+        log('마지막 번호까지 모두 시도했습니다. 자동 입력을 멈춥니다.');
+        setStatus('모든 번호를 시도했어요. 항목을 직접 눌러 주세요.');
+        return;
+      }
+      attempt(i + 1);
+    }
+
+    // 시작 번호부터 첫 시도를 합니다.
+    attempt(startIndex);
+  }
+
+  // 자동으로 찾은 비밀번호 입력창 하나를 처리합니다. (테스트 모드면 표시만, 일반 모드면 순서대로 입력+제출)
   function handleAutoTarget(el) {
     stopWatching();      // 가장 먼저 "끝" 표시를 해서 두 번 실행되는 일을 막습니다.
 
     // ── 테스트 모드 ──
-    // 테스트 모드: 초록 테두리 + 로그만. 입력도 제출도 하지 않습니다.
+    // 테스트 모드: 초록 테두리 + 예정된 순서 로그만. 입력도 제출도 하지 않습니다.
     if (isDryRun()) {
       highlightInput(el);
+      const count = getAutoList().length;
       log('[테스트 모드] 비밀번호 입력창을 감지했습니다: ' + describeElement(el));
+      log('[테스트 모드] 예정된 자동 입력 순서: ' + orderText(count));
       log('[테스트 모드] 입력과 제출은 하지 않았습니다.');
-      setStatus('테스트 모드: 입력창을 찾아 초록 테두리만 표시했어요.');
+      setStatus('테스트 모드: 초록 테두리만 표시했어요.' + (count > 0 ? ' 예정 순서 ' + orderText(count) : ''));
       return;
     }
 
     // ── 일반 모드 ──
     // 자동 입력 스위치가 꺼져 있으면 아무것도 하지 않습니다.
     if (!isAutoOn()) { return; }
-    // 일반 모드: 대표(활성) 항목 "1개"만 사용합니다. (목록의 다른 비밀번호를 차례로 시도하는 일은 절대 없음)
-    const activeItem = getActiveItem();
-    if (!activeItem) {
+    // 자동 입력 목록(순서대로)을 가져옵니다.
+    const list = getAutoList();
+    if (list.length === 0) {
       log('저장된 비밀번호가 없습니다. 패널의 자동 입력 목록에 먼저 추가해 주세요.');
       setStatus('자동 입력 목록이 비어 있어요. 먼저 추가해 주세요.');
       return;
     }
-    const savedPw = activeItem.secret;
-    if (recentlyFilled()) {
-      log('방금 같은 주소에서 이미 입력했으므로 반복하지 않습니다.');
-      setStatus('방금 이미 입력했어요. 다시 하려면 목록의 항목을 누르세요.');
+    // 이 주소에서 어디까지 시도했는지 확인합니다. (새로고침돼도 1번부터 반복하지 않고 이어서 진행)
+    const startIndex = readSeqProgress();
+    if (startIndex >= list.length) {
+      log('이 주소에서 모든 번호를 이미 시도했습니다. 자동 입력을 하지 않습니다.');
+      setStatus('모든 번호를 시도했어요. 항목을 직접 눌러 주세요.');
       return;
     }
-    markFilled();             // 새로고침 반복 입력을 막기 위해 먼저 기록
-    processed.add(el);        // 같은 입력창에 또 자동 입력하지 않도록 기록
-    fillInput(el, savedPw);   // 비밀번호 입력 (값은 로그에 남기지 않음)
-    log('비밀번호 입력을 완료했습니다: ' + describeElement(el));
-    setTimeout(function () { trySubmit(el, 1); }, SUBMIT_DELAY_MS);
+    runSequence(list, startIndex);
   }
 
   // 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.
   function scanAndHandle() {
     if (autoDone) { return; }
-    const target = findPasswordInput(true);
+    const target = findPasswordInput();
     if (target) { handleAutoTarget(target); }
   }
 
@@ -476,6 +563,7 @@
   // 자동 입력 감시를 (다시) 시작합니다. 설정이 바뀔 때마다 호출됩니다.
   // 테스트 모드 ON 이거나 자동 입력 ON 일 때만 감시하고, 둘 다 꺼져 있으면 아무것도 하지 않습니다.
   function restartWatch() {
+    cancelSequence();         // 진행 중이던 순차 입력이 있으면 중단
     stopWatching();
     autoDone = false;
     if (!isDryRun() && !isAutoOn()) {
@@ -526,8 +614,8 @@
   function applySelected(secret, label) {
     // 이미 처리 중이면(연타) 무시합니다. → 한 번 눌러도 입력·제출은 딱 1번만 실행됩니다.
     if (manualBusy) { return; }
-    // 이 순간 입력창을 새로 찾습니다. (이미 자동 입력한 창도 다시 쓸 수 있도록 processed 는 무시)
-    const el = findPasswordInput(false);
+    // 이 순간 입력창을 새로 찾습니다.
+    const el = findPasswordInput();
     // 입력창이 아직 없으면 안내만 하고 아무것도 하지 않습니다.
     if (!el) {
       setStatus('비밀번호 입력창을 찾지 못했어요. 비밀번호 창을 먼저 띄워 주세요.');
@@ -543,8 +631,9 @@
     }
     // 여기서부터 진짜 입력입니다. 연타 방지 표시를 켭니다.
     manualBusy = true;
-    // 사용자가 직접 골랐으니 자동 입력 감시는 멈춥니다. (둘이 동시에 입력하는 일 방지)
+    // 사용자가 직접 골랐으니 자동 입력 감시와 순차 입력은 멈춥니다. (둘이 동시에 입력하는 일 방지)
     stopWatching();
+    cancelSequence();
     fillInput(el, secret);        // 선택한 비밀번호 입력 (값은 로그에 남기지 않음)
     log('선택 입력을 완료했습니다: ' + describeElement(el));
     setStatus('"' + label + '" 입력 완료. 확인 버튼을 누르는 중...');
@@ -575,8 +664,8 @@
     });
   }
 
-  // 목록(자동/선택)에 새 비밀번호를 추가합니다. (별명이 비어 있으면 "비번N" 으로 자동 이름 붙임)
-  function addItem(kind, nameText, secret) {
+  // 목록(자동/선택)에 새 비밀번호를 추가합니다. (별명 없이 비밀번호만)
+  function addItem(kind, secret) {
     const api = listApi(kind);
     // 현재 목록을 가져오고, 입력값이 올바른지 하나씩 검사합니다.
     const list = api.get();
@@ -584,37 +673,27 @@
     if (!secret) { setStatus('비밀번호를 입력해 주세요.'); return false; }
     if (secret.length > SECRET_MAX_LENGTH) { setStatus('비밀번호가 너무 길어요.'); return false; }
     if (list.length >= LIST_MAX_ITEMS) { setStatus('목록은 최대 ' + LIST_MAX_ITEMS + '개예요.'); return false; }
-    // 별명 앞뒤 공백을 지우고 길이를 제한합니다. 비어 있으면 "비번1, 비번2..." 로 자동 이름을 붙입니다.
-    const name = (nameText || '').trim().slice(0, NAME_MAX_LENGTH) || ('비번' + (list.length + 1));
     // 항목마다 겹치지 않는 번호표(id)를 만듭니다.
     const id = 'i' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
     // 새 항목을 목록 맨 뒤에 붙이고 저장합니다. (외부로 나가지 않음)
-    list.push({ id: id, name: name, secret: secret });
+    list.push({ id: id, secret: secret });
     api.save(list);
-    // 자동 입력 목록의 첫 항목은 자동으로 대표가 됩니다.
-    if (kind === 'auto' && list.length === 1) { setActiveId(id); }
     setStatus('추가했어요.');
     return true;
   }
 
-  // 목록에서 항목 하나를 삭제합니다. (대표 항목을 지우면 남은 첫 항목이 대표가 됨)
+  // 목록에서 항목 하나를 삭제합니다. (자동 입력 목록은 번호가 자동으로 다시 매겨집니다)
   function removeItem(kind, id) {
     // 어느 목록(자동/선택)인지에 맞는 꺼내기/저장 함수를 가져옵니다.
     const api = listApi(kind);
-    // 지울 항목만 빼고 나머지로 목록을 다시 만듭니다.
-    const list = api.get().filter(function (item) { return item.id !== id; });
-    // 바뀐 목록을 바로 저장하고, 보기 상태도 정리합니다.
-    api.save(list);
+    // 지울 항목만 빼고 나머지로 목록을 다시 만들어 바로 저장합니다.
+    api.save(api.get().filter(function (item) { return item.id !== id; }));
     revealed.delete(id);
-    // 지운 항목이 대표였다면, 남은 첫 항목을 새 대표로 정합니다. (없으면 빈 값)
-    if (kind === 'auto' && GM_getValue(autoActiveKey(), '') === id) {
-      setActiveId(list.length > 0 ? list[0].id : '');
-    }
     setStatus('삭제했어요.');
   }
 
-  // 목록의 항목 하나를 수정합니다. (별명이 비어 있으면 기존 별명 유지, 비밀번호는 비우면 안 됨)
-  function updateItem(kind, id, nameText, secret) {
+  // 목록의 항목 하나의 비밀번호를 수정합니다. (비밀번호는 비우면 안 됨)
+  function updateItem(kind, id, secret) {
     // 수정도 추가와 같은 방식으로 목록 함수를 고릅니다.
     const api = listApi(kind);
     // 비밀번호가 비었거나 너무 길면 수정하지 않습니다.
@@ -624,7 +703,6 @@
     const list = api.get();
     for (let i = 0; i < list.length; i++) {
       if (list[i].id === id) {
-        list[i].name = (nameText || '').trim().slice(0, NAME_MAX_LENGTH) || list[i].name;
         list[i].secret = secret;
         api.save(list);
         setStatus('수정했어요.');
@@ -648,6 +726,9 @@
   const FONT_FACE_CSS = '@font-face { font-family: "' + FONT_MAIN + '"; src: ' +
     FONT_ALIASES.map(function (name) { return 'local("' + name + '")'; }).join(', ') + '; }';
 
+  // 비밀번호를 가릴 때 보여 주는 글자입니다. (실제 길이는 알려 주지 않도록 항상 6개)
+  const MASK_TEXT = '••••••';
+
   // 섹션(자동 입력 / 선택 입력)별 저장 이름표와 화면에 보일 제목입니다.
   const SECTIONS = {
     auto: { key: KEY_SEC_AUTO, title: '자동 입력' },
@@ -656,7 +737,7 @@
 
   // 패널 안에서 쓰는 CSS 입니다. Shadow DOM 안에만 적용되므로 사이트 디자인과 섞이지 않습니다.
   // 색상은 모두 CSS 변수(--bg, --text ...)로 되어 있어서 라이트/다크 테마를 바꾸면 한 번에 바뀝니다.
-  // 손글씨 폰트는 작으면 읽기 어려워서 글씨를 크게(최소 15px) 잡았습니다.
+  // 글씨 크기는 --ui-font-size 하나(15px = "추가" 영역의 기존 크기)로 모두 통일했습니다. 바꾸려면 이 값 하나만 고치면 됩니다.
   const PANEL_CSS = [
     // 폰트 선언을 Shadow DOM 안에도 넣습니다. (일부 브라우저는 안쪽 선언이 빠지는 문제가 있어 문서 쪽에도 따로 넣음)
     FONT_FACE_CSS,
@@ -665,7 +746,7 @@
     // 패널 안 모든 요소의 크기 계산 방식과 글꼴을 정합니다.
     '* { box-sizing: border-box; font-family: ' + FONT_STACK + '; }',
     // 라이트 테마 색상표 (기본)
-    '.wrap { position: relative; --bg: #ffffff; --text: #1f2328; --muted: #565e6b; --card-bg: #eef2f8; --border: #c5cdd9; --accent: #1d5fe0; --accent-bg: #e3edff; --btn-bg: #eceff4; --btn-hover: #dde2ea; --input-bg: #ffffff; --shadow: rgba(0,0,0,.3); }',
+    '.wrap { position: relative; --ui-font-size: 15px; --bg: #ffffff; --text: #1f2328; --muted: #565e6b; --card-bg: #eef2f8; --border: #c5cdd9; --accent: #1d5fe0; --accent-bg: #e3edff; --btn-bg: #eceff4; --btn-hover: #dde2ea; --input-bg: #ffffff; --shadow: rgba(0,0,0,.3); }',
     // 다크 테마 색상표
     '.wrap[data-theme="dark"] { --bg: #1d1f24; --text: #f2f3f5; --muted: #aab1bd; --card-bg: #2a2d35; --border: #4a4f5c; --accent: #8ab4ff; --accent-bg: #2b3a5c; --btn-bg: #343843; --btn-hover: #444a59; --input-bg: #14161a; --shadow: rgba(0,0,0,.7); }',
     // 평소에는 작고 살짝 투명, 마우스를 올리거나 열려 있으면 선명하게
@@ -673,44 +754,48 @@
     '.fab:hover, .fab:focus-visible, .wrap.open .fab { opacity: 1; }',
     // 패널(설정 창): 평소에는 숨겨 두고, 열렸을 때만 아이콘 바로 위에 "오른쪽 정렬"로 펼칩니다.
     // 화면 안에 들어오도록 최대 너비/높이를 제한하고, 넘치면 안에서 세로 스크롤이 생깁니다.
-    '.panel { display: none; position: absolute; right: 0; bottom: 48px; width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px); overflow-y: auto; overflow-x: hidden; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 24px var(--shadow); padding: 12px; font-size: 15px; line-height: 1.35; }',
+    '.panel { display: none; position: absolute; right: 0; bottom: 48px; width: 380px; max-width: calc(100vw - 32px); max-height: calc(100vh - 80px); overflow-y: auto; overflow-x: hidden; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 6px 24px var(--shadow); padding: 12px; font-size: var(--ui-font-size); line-height: 1.35; }',
     '.wrap.open .panel { display: block; }',
     // 제목줄(제목 + 테마 전환 + 닫기) 모양
-    '.head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 18px; margin-bottom: 8px; }',
+    '.head { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: var(--ui-font-size); margin-bottom: 8px; }',
     '.head .title { flex: 1; }',
-    '.close, .theme { border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); font-size: 15px; cursor: pointer; padding: 5px 10px; border-radius: 8px; }',
+    '.close, .theme { border: 1px solid var(--border); background: var(--btn-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; padding: 5px 10px; border-radius: 8px; }',
     '.close:hover, .theme:hover { background: var(--btn-hover); }',
     // 안내 문구 줄 (내용이 없으면 자동으로 사라짐)
-    '.status { margin: 0 0 8px; padding: 6px 8px; background: var(--card-bg); border-radius: 8px; color: var(--text); font-size: 15px; }',
+    '.status { margin: 0 0 8px; padding: 6px 8px; background: var(--card-bg); border-radius: 8px; color: var(--text); font-size: var(--ui-font-size); }',
     '.status:empty { display: none; }',
     // 구역(자동 입력, 선택 입력, 하단)을 나누는 가는 선
     '.sec { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }',
     // 구역 제목 = 접기/펼치기 버튼 (크고 굵게)
-    '.sec-toggle { width: 100%; text-align: left; padding: 6px 4px; border: 0; background: transparent; color: var(--text); font-size: 19px; font-weight: 700; cursor: pointer; }',
+    '.sec-toggle { width: 100%; text-align: left; padding: 6px 4px; border: 0; background: transparent; color: var(--text); font-size: var(--ui-font-size); font-weight: 700; cursor: pointer; }',
     '.sec-toggle:hover { color: var(--accent); }',
     '.sec-body.closed { display: none; }',
     // 한 줄에 입력칸과 버튼을 나란히 놓는 규칙
     '.row { display: flex; gap: 6px; align-items: center; margin: 5px 0; }',
     // 입력칸 모양
-    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; background: var(--input-bg); color: var(--text); }',
+    'input[type="text"], input[type="password"] { flex: 1; min-width: 0; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: var(--ui-font-size); background: var(--input-bg); color: var(--text); }',
     // 추가/저장/취소 같은 보조 버튼, 아이콘(👁️ ✏️ 🗑️) 버튼 모양
-    'button.btn, button.icon { padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--btn-bg); color: var(--text); font-size: 15px; cursor: pointer; white-space: nowrap; }',
-    'button.icon { padding: 8px 9px; font-size: 16px; }',
+    'button.btn, button.icon { padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--btn-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; white-space: nowrap; }',
+    'button.icon { padding: 8px 7px; font-size: var(--ui-font-size); }',
     'button.btn:hover, button.icon:hover { background: var(--btn-hover); }',
     // 클립보드 바로 입력 버튼: 눈에 잘 띄는 큰 버튼
-    'button.clip { width: 100%; padding: 12px 12px; margin: 0 0 4px; border: 2px solid var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--text); font-size: 17px; font-weight: 700; cursor: pointer; }',
+    'button.clip { width: 100%; padding: 12px 12px; margin: 0 0 4px; border: 2px solid var(--accent); border-radius: 10px; background: var(--accent-bg); color: var(--text); font-size: var(--ui-font-size); font-weight: 700; cursor: pointer; }',
     'button.clip:hover { background: var(--card-bg); }',
     // 목록의 별명 버튼(누르면 바로 입력): 긴 별명은 ... 으로 줄임
-    'button.pick { flex: 1; min-width: 0; text-align: left; padding: 11px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: 17px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    'button.pick { flex: 1; min-width: 0; text-align: left; padding: 11px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-bg); color: var(--text); font-size: var(--ui-font-size); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
     'button.pick:hover { background: var(--card-bg); }',
-    // 대표(자동 입력에 쓸 항목) 선택 라디오 버튼
-    'input.radio { width: 22px; height: 22px; margin: 0; cursor: pointer; accent-color: var(--accent); font-size: 15px; }',
+    // 비밀번호를 👁️ 로 펼쳐 보는 중에는 긴 비밀번호도 줄바꿈해서 전부 보여 줍니다.
+    'button.pick.revealed { white-space: normal; word-break: break-all; text-overflow: clip; }',
+    // 자동 입력 목록의 순서 번호(1. 2. 3. ...)
+    '.num { min-width: 26px; text-align: right; font-weight: 700; }',
+    // 더 이상 위/아래로 옮길 수 없는 ▲▼ 버튼은 흐리게
+    'button.icon:disabled { opacity: .35; cursor: default; }',
     // 비밀번호 확인 줄(👁️ 를 눌렀을 때만 나타남)
-    '.secret-line { margin: 0 0 6px 4px; font-family: ui-monospace, Consolas, monospace; font-size: 15px; color: var(--muted); word-break: break-all; }',
+    '.secret-line { margin: 0 0 6px 4px; font-family: ui-monospace, Consolas, monospace; font-size: var(--ui-font-size); color: var(--muted); word-break: break-all; }',
     // 목록이 비었을 때 문구 / 스위치 줄 모양
-    '.empty { color: var(--muted); font-size: 15px; padding: 4px; }',
-    'label.sw { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: 15px; padding: 3px 0; }',
-    'label.sw input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); font-size: 15px; }'
+    '.empty { color: var(--muted); font-size: var(--ui-font-size); padding: 4px; }',
+    'label.sw { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: var(--ui-font-size); padding: 3px 0; }',
+    'label.sw input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); font-size: var(--ui-font-size); }'
   ].join('\n');
 
   // 문서(웹페이지) 쪽에도 폰트 선언을 한 번 넣습니다. (Shadow DOM 안의 @font-face 가 무시되는 브라우저 버그 대비)
@@ -819,48 +904,46 @@
       box.appendChild(makeEl('div', 'empty', '비어 있어요'));
       return;
     }
-    // 자동 입력 목록에서는 대표 항목에 라디오 표시를 합니다.
-    // (선택 입력 목록에는 대표 개념이 없으므로 null)
-    const active = kind === 'auto' ? getActiveItem() : null;
     // 항목마다 한 줄(또는 수정 중이면 수정 칸)을 만듭니다.
-    list.forEach(function (item) {
+    // (index 는 0부터 시작하는 위치이고, 화면에는 +1 한 번호가 표시됩니다)
+    list.forEach(function (item, index) {
       // 수정 중인 항목은 수정 칸으로, 나머지는 평소 모양으로 그립니다.
       if (editingId === item.id) {
-        box.appendChild(buildEditRow(kind, item));
+        box.appendChild(buildEditRow(kind, item, index));
       } else {
-        box.appendChild(buildItemRow(kind, item, active ? active.id : ''));
+        box.appendChild(buildItemRow(kind, item, index, list.length));
       }
     });
   }
 
-  // 항목 한 줄을 만듭니다: [대표 선택(자동 입력만)] [별명 버튼] [👁️] [✏️] [🗑️] (+ 보기 상태면 비밀번호 줄)
-  function buildItemRow(kind, item, activeId) {
-    // group: 항목 한 줄 + (보기 상태일 때) 비밀번호 줄을 담는 상자
+  // 항목 한 줄을 만듭니다.
+  // 자동 입력: [번호] [비밀번호 버튼] [▲] [▼] [👁️] [✏️] [🗑️] / 선택 입력: [비밀번호 버튼] [👁️] [✏️] [🗑️]
+  function buildItemRow(kind, item, index, total) {
+    // group: 항목 한 줄을 담는 상자
     const group = makeEl('div', 'item');
     const row = makeEl('div', 'row');
-    // 자동 입력 목록: 대표 항목 1개를 고르는 라디오 버튼
-    if (kind === 'auto') {
-      // 라디오 버튼: 같은 name 을 가진 것들 중 하나만 선택됩니다.
-      const radio = makeEl('input', 'radio');
-      radio.type = 'radio';
-      radio.name = 'autofill-active';
-      radio.checked = item.id === activeId;
-      radio.title = '자동 입력에 사용할 대표 항목';
-      radio.setAttribute('aria-label', '대표 항목으로 지정');
-      // 라디오를 눌러도 입력이 실행되지 않도록 이벤트 전달을 막고, 대표만 바꿉니다.
-      radio.addEventListener('click', function (e) { e.stopPropagation(); });
-      radio.addEventListener('change', function (e) { e.stopPropagation(); setActiveId(item.id); renderItems('auto'); });
-      row.appendChild(radio);
-    }
-    // 별명 버튼: 누르면 이 항목의 비밀번호를 즉시 입력 + 확인 버튼 클릭
-    // (글자는 별명만 보여 주고, 실제 비밀번호는 화면에 쓰지 않습니다)
-    const pick = makeEl('button', 'pick', item.name);
+    // 자동 입력 목록: 입력되는 순서를 알려 주는 번호(1. 2. 3. ...)
+    if (kind === 'auto') { row.appendChild(makeEl('span', 'num', (index + 1) + '.')); }
+    // 비밀번호 버튼: 평소에는 ••••••, 👁️ 로 연 항목만 실제 글자. 누르면 즉시 입력 + 확인 버튼 클릭
+    const shown = revealed.has(item.id);
+    const pick = makeEl('button', shown ? 'pick revealed' : 'pick', shown ? item.secret : MASK_TEXT);
     pick.type = 'button';
-    pick.title = item.name;
+    pick.title = '클릭하면 바로 입력';
+    pick.setAttribute('aria-label', (kind === 'auto' ? (index + 1) + '번 ' : '') + '비밀번호 입력');
     // 버튼을 눌러도 비밀번호 입력창에서 포커스가 빠지지 않게 합니다.
     pick.addEventListener('mousedown', function (e) { e.preventDefault(); });
-    pick.addEventListener('click', function () { applySelected(item.secret, item.name); });
+    // 직접 누르면 순서와 상관없이 이 항목이 즉시 입력됩니다.
+    pick.addEventListener('click', function () { applySelected(item.secret, kind === 'auto' ? (index + 1) + '번' : '선택 항목'); });
     row.appendChild(pick);
+    // 자동 입력 목록: 순서를 위(▲)/아래(▼)로 바꾸는 버튼 (맨 위/맨 아래에서는 비활성)
+    if (kind === 'auto') {
+      const up = makeIconButton('▲', 'up', '위로 이동', function () { moveItem(item.id, -1); renderItems('auto'); });
+      up.disabled = index === 0;
+      const down = makeIconButton('▼', 'down', '아래로 이동', function () { moveItem(item.id, 1); renderItems('auto'); });
+      down.disabled = index === total - 1;
+      row.appendChild(up);
+      row.appendChild(down);
+    }
     // 👁️ 보기/숨기기, ✏️ 수정, 🗑️ 삭제: 모두 입력을 실행하지 않습니다.
     row.appendChild(makeIconButton('👁️', 'eye', '비밀번호 보기/숨기기', function () {
       if (revealed.has(item.id)) { revealed.delete(item.id); } else { revealed.add(item.id); }
@@ -872,25 +955,20 @@
     }));
     row.appendChild(makeIconButton('🗑️', 'del', '삭제', function () {
       removeItem(kind, item.id);
-      renderItems(kind);
+      renderAll();
     }));
     // 완성한 한 줄을 상자에 넣습니다.
     group.appendChild(row);
-    // 비밀번호 줄: 👁️ 로 연 항목만 실제 글자를 보여 줍니다. (평소에는 숨김)
-    if (revealed.has(item.id)) { group.appendChild(makeEl('div', 'secret-line', item.secret)); }
     return group;
   }
 
-  // 수정 중인 항목의 한 줄을 만듭니다: [별명 칸] [비밀번호 칸(가림)] [저장] [취소]
-  function buildEditRow(kind, item) {
-    // 수정 칸 한 줄: 별명 → 비밀번호(가림) → 저장 → 취소 순서
+  // 수정 중인 항목의 한 줄을 만듭니다: [번호(자동 입력만)] [비밀번호 칸(가림)] [저장] [취소]
+  function buildEditRow(kind, item, index) {
+    // 수정 칸 한 줄
     const row = makeEl('div', 'row edit-row');
-    // 수정 칸에 들어갈 입력칸과 버튼들을 만듭니다.
-    const nameInput = makeInput('text', '별명', 'e-name');
-    nameInput.value = item.name;   // 현재 별명을 미리 채워 둡니다. (지우지 않고 고칠 수 있게)
-    nameInput.maxLength = NAME_MAX_LENGTH;
+    // 수정 칸에 들어갈 입력칸과 버튼들을 만듭니다. (별명은 없고 비밀번호 1칸뿐)
     const secretInput = makeInput('password', '비밀번호', 'e-secret');
-    secretInput.value = item.secret; // 현재 비밀번호도 미리 채워 둡니다. (가려서 표시)
+    secretInput.value = item.secret;   // 현재 비밀번호를 미리 채워 둡니다. (가려서 표시)
     const saveBtn = makeEl('button', 'btn e-save', '저장');
     saveBtn.type = 'button';
     const cancelBtn = makeEl('button', 'btn e-cancel', '취소');
@@ -898,7 +976,7 @@
     // [저장]: 바로 저장소에 반영하고 수정 상태를 끝냅니다. (비밀번호가 비어 있으면 수정 상태 유지)
     saveBtn.addEventListener('click', function (e) {
       e.stopPropagation();
-      if (updateItem(kind, item.id, nameInput.value, secretInput.value)) {
+      if (updateItem(kind, item.id, secretInput.value)) {
         editingId = null;
         renderAll();
       }
@@ -909,8 +987,11 @@
       editingId = null;
       renderAll();
     });
-    // 왼쪽부터 순서대로 줄에 붙입니다.
-    row.appendChild(nameInput);
+    // Enter 로 저장, 입력칸에서 바로 수정할 수 있습니다.
+    secretInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { saveBtn.click(); } });
+    // 자동 입력 목록에서는 번호를 앞에 붙여 순서를 알 수 있게 합니다.
+    if (kind === 'auto') { row.appendChild(makeEl('span', 'num', (index + 1) + '.')); }
+    // 왼쪽부터 비밀번호 칸 → 저장 → 취소 순서로 붙입니다.
     row.appendChild(secretInput);
     row.appendChild(saveBtn);
     row.appendChild(cancelBtn);
@@ -942,34 +1023,27 @@
       body.appendChild(label);
       autoCheck.addEventListener('change', function () { setAutoOn(autoCheck.checked); });
     }
-    // 목록이 그려질 자리
+    // 목록이 그려질 자리 (renderItems 가 채움)
     const list = makeEl('div', 'list list-' + kind);
     body.appendChild(list);
-    // 추가 입력 줄: [별명] [비밀번호(가림)] [추가]
-    // 추가 줄에 들어갈 입력칸과 버튼을 만듭니다.
+    // 추가 입력 줄: [비밀번호(가림)] [추가] — 별명 칸은 없습니다.
     const addRow = makeEl('div', 'row');
-    const nameInput = makeInput('text', '별명', kind + '-name');
-    nameInput.maxLength = NAME_MAX_LENGTH;
     const secretInput = makeInput('password', '비밀번호', kind + '-secret');
     const addBtn = makeEl('button', 'btn add ' + kind + '-add', '추가');
     addBtn.type = 'button';
-    // 왼쪽부터 별명 → 비밀번호 → 추가 버튼 순서로 줄에 붙입니다.
-    addRow.appendChild(nameInput);
+    // 비밀번호 칸 → 추가 버튼 순서로 붙입니다.
     addRow.appendChild(secretInput);
     addRow.appendChild(addBtn);
     body.appendChild(addRow);
     // [추가]: 목록에 새 항목을 넣고, 입력칸을 비웁니다.
     addBtn.addEventListener('click', function () {
-      if (addItem(kind, nameInput.value, secretInput.value)) {
-        nameInput.value = '';
+      if (addItem(kind, secretInput.value)) {
         secretInput.value = '';
         renderItems(kind);
       }
     });
     // 입력칸에서 Enter 를 눌러도 추가됩니다.
-    [nameInput, secretInput].forEach(function (input) {
-      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { addBtn.click(); } });
-    });
+    secretInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { addBtn.click(); } });
     // 제목 버튼 아래에 본문을 붙여 섹션을 완성합니다.
     sec.appendChild(toggle);
     sec.appendChild(body);

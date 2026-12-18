@@ -31,7 +31,7 @@ const mutants = [
   ['@match 에 다른 도메인 추가', original.replace('// @run-at', '// @match https://evil.com/*\n// @run-at')],
   ['@match 에서 도메인 누락', original.replace('// @match        https://mypikpak.com/*\n', '')],
   ['@grant 추가', original.replace('// @run-at', '// @grant GM_openInTab\n// @run-at')],
-  ['콘솔에 비밀번호 변수 출력', original.replace("log('비밀번호 입력을 완료했습니다: '", "console.log(savedPw); log('x'")],
+  ['콘솔에 비밀번호 변수 출력', original.replace("log('선택 입력을 완료했습니다: '", "console.log(savedPw); log('x'")],
   ['alert 에 비밀번호 출력', original + '\nwindow.alert(secret);\n'],
   ['비밀번호 하드코딩', original + "\nGM_setValue('k', 'hunter2');\n"],
   ['Shadow DOM 을 open 으로 변경', original.replace("attachShadow({ mode: 'closed' })", "attachShadow({ mode: 'open' })")],
@@ -47,11 +47,16 @@ const mutants = [
   ['아이콘 위치를 왼쪽으로 변경', original.replace("setProperty('right', '16px', 'important')", "setProperty('left', '16px', 'important')")],
   ['대체 글꼴 sans-serif 제거', original.replace('", sans-serif\'', '"\'')],
   ['테마 저장 제거', original.replace('GM_setValue(KEY_THEME, next);', '')],
-  ['작은 글씨(13px) 추가', original.replace("font-size: 15px; background: var(--input-bg)", "font-size: 13px; background: var(--input-bg)")],
-  ['섹션 제목 글씨를 작게', original.replace("font-size: 19px; font-weight: 700; cursor: pointer; }'", "font-size: 15px; font-weight: 700; cursor: pointer; }'")],
+  ['입력칸 글씨를 13px 로 변경', original.replace("font-size: var(--ui-font-size); background: var(--input-bg)", "font-size: 13px; background: var(--input-bg)")],
+  ['섹션 제목 글씨를 19px 로 변경', original.replace("font-size: var(--ui-font-size); font-weight: 700; cursor: pointer; }'", "font-size: 19px; font-weight: 700; cursor: pointer; }'")],
+  ['--ui-font-size 값을 16px 로 변경', original.replace('--ui-font-size: 15px;', '--ui-font-size: 16px;')],
   ['섹션 상태 저장 제거', original.replace('GM_setValue(key, open);', '')],
   ['stopPropagation 제거', original.split('e.stopPropagation(); onClick();').join('onClick();')],
-  ['자동 입력이 목록을 순회', original.replace('const savedPw = activeItem.secret;', 'getAutoList().forEach(function (x) { fillInput(el, x.secret); });\n    const savedPw = activeItem.secret;')],
+  ['별명 입력칸 추가', original.replace("const secretInput = makeInput('password', '비밀번호', kind + '-secret');", "const nameInput = makeInput('text', '별명', 'x');\n    const secretInput = makeInput('password', '비밀번호', kind + '-secret');")],
+  ['순차 입력 마지막 번호 정지 조건 제거', original.replace('if (i + 1 >= total)', 'if (false)')],
+  ['순차 입력 진행 기록 제거', original.replace('writeSeqProgress(i + 1);        // 새로고침돼도', '// 새로고침돼도')],
+  ['순서 이동 저장 제거', original.replace('    saveAutoList(list);\n  }\n\n  // "auto"', '  }\n\n  // "auto"')],
+  ['순차 입력 대기 시간 5초로 변경', original.replace('const SEQ_WAIT_MS = 1400;', 'const SEQ_WAIT_MS = 5000;')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 

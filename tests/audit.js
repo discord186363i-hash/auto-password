@@ -147,19 +147,25 @@ function runAudit(src, filePath, opts) {
   add('클립보드 쓰기 기능 0건', !/clipboard\.(writeText|write)\b/.test(body), '', '클립보드에 무언가를 써 넣는 기능이 없는지 확인');
   add('테마 설정을 GM_setValue 로 저장', /GM_setValue\(KEY_THEME,/.test(body), '', '선택한 라이트/다크 설정이 저장되는지 확인');
 
-  // 7-6) 가독성: 패널 CSS 글씨 크기 (모든 글씨 15px 이상, 제목 18~19px, 주요 버튼 16~17px)
-  const cssLines = body.split('\n').filter(function (l) { return /font-size:\s*\d+px/.test(l); });
-  const sizes = [];
-  cssLines.forEach(function (l) { (l.match(/font-size:\s*(\d+)px/g) || []).forEach(function (m) { sizes.push(Number(m.match(/\d+/)[0])); }); });
-  const small = sizes.filter(function (n) { return n < 15; });
-  add('모든 글씨 크기 15px 이상 (작은 글씨 0건)', sizes.length > 0 && small.length === 0, sizes.length + '곳 점검, 작은 글씨 ' + small.length + '곳', '손글씨 폰트가 작아서 읽기 어려워지지 않는지 확인');
-  const sizeOf = function (re) { const l = cssLines.filter(function (x) { return re.test(x); })[0] || ''; const m = l.match(/font-size:\s*(\d+)px/); return m ? Number(m[1]) : 0; };
-  add('섹션 제목 18~19px, 주요 버튼 16~17px', sizeOf(/\.sec-toggle \{/) >= 18 && sizeOf(/\.sec-toggle \{/) <= 19 && sizeOf(/button\.pick \{/) >= 16 && sizeOf(/button\.pick \{/) <= 17 && sizeOf(/button\.clip \{/) >= 16 && sizeOf(/button\.clip \{/) <= 17, '', '제목과 주요 버튼 글씨 크기가 요청 범위인지 확인');
+  // 7-6) 글씨 크기 통일: --ui-font-size 한 곳(15px)에서만 정하고, 패널 안 모든 font-size 는 그 변수를 사용
+  const cssLines = body.split('\n').filter(function (l) { return /(?<![-\w])font-size:\s*[^;']+/.test(l); });
+  const defs = (body.match(/--ui-font-size:\s*(\d+)px/g) || []);
+  add('--ui-font-size 가 한 곳에서 15px 로 정의', defs.length === 1 && /--ui-font-size:\s*15px/.test(defs[0]), defs.join(','), '글씨 크기를 하나의 값으로 통일했는지(기존 "추가" 영역 크기 15px) 확인');
+  const notVar = cssLines.filter(function (l) { return !/\.fab \{/.test(l) && (l.match(/(?<![-\w])font-size:\s*([^;']+)/g) || []).some(function (d) { return d.replace(/font-size:\s*/, '').trim() !== 'var(--ui-font-size)'; }); });
+  add('패널 CSS 의 모든 font-size 가 var(--ui-font-size) 사용', cssLines.length > 5 && notVar.length === 0, cssLines.length + '곳 점검, 다른 값 ' + notVar.length + '곳', '제목·버튼·입력창 등의 글씨 크기가 제각각이지 않은지 확인');
 
-  // 7-7) 동작 안전: 아이콘 버튼은 이벤트 번짐 방지, 섹션 상태 저장, 자동 입력은 대표 1개만
-  add('아이콘/수정 버튼 이벤트 번짐 방지(stopPropagation)', (body.match(/stopPropagation\(\)/g) || []).length >= 6, (body.match(/stopPropagation\(\)/g) || []).length + '곳', '👁️ ✏️ 🗑️ 대표 선택을 눌러도 비밀번호가 입력되지 않는지 확인');
+  // 7-7) 별명 제거: 별명 입력칸/별명 상수 없음, 모든 패널 입력칸은 비밀번호(가림)
+  add('별명 입력칸 없음 (글자 입력칸 0개)', !/makeInput\('text'/.test(body) && !/NAME_MAX_LENGTH/.test(body) && !/nameInput/.test(body), '', '별명 없이 비밀번호 1칸만 입력하는 구조인지 확인');
+
+  // 7-8) 동작 안전: 이벤트 번짐 방지, 섹션 상태 저장, 순차 자동 입력은 "목록 개수만큼만"
+  add('아이콘/수정 버튼 이벤트 번짐 방지(stopPropagation)', (body.match(/stopPropagation\(\)/g) || []).length >= 4, (body.match(/stopPropagation\(\)/g) || []).length + '곳', '▲▼ 👁️ ✏️ 🗑️ 를 눌러도 비밀번호가 입력되지 않는지 확인');
   add('섹션 접기/펼치기 상태를 GM_setValue 로 저장', /function setSectionOpen\(key, open\)\s*\{\s*GM_setValue\(key, open\);/.test(body), '', '접고 펼친 상태가 다음 접속 때도 유지되는지 확인');
-  add('자동 입력은 대표 항목 1개만 사용 (목록 순회 입력 없음)', /const activeItem = getActiveItem\(\);/.test(body) && !/getAutoList\(\)\.(forEach|map|some|every)/.test(body) && (body.match(/(?<!function )fillInput\(/g) || []).length === 2, '', '여러 비밀번호를 차례로 시도(무차별 대입)하지 않는지 확인');
+  add('순서 변경(▲▼) 즉시 저장', /function moveItem[\s\S]*?saveAutoList\(list\);/.test(body), '', '바꾼 순서가 바로 저장되는지 확인');
+  add('순차 입력: 마지막 번호에서 반드시 멈춤', /if \(i \+ 1 >= total\)\s*\{[\s\S]{0,260}?return;/.test(body) && /const total = list\.length;/.test(body), '', '등록된 개수보다 많이 시도하지 않고 멈추는지(무한 반복 방지) 확인');
+  add('순차 입력: 제출 "전에" 진행 기록(sessionStorage) 저장', /writeSeqProgress\(i \+ 1\);[\s\S]{0,200}fillInput\(el, list\[i\]\.secret\)/.test(body) && /sessionStorage\.setItem\(seqKey\(\)/.test(body), '', '새로고침돼도 같은 번호를 반복하지 않는지 확인');
+  const wait = (body.match(/const SEQ_WAIT_MS = (\d+)/) || [])[1];
+  add('순차 입력 대기 시간 1.2~1.5초', Number(wait) >= 1200 && Number(wait) <= 1500, wait + 'ms', '제출 뒤 입력창이 사라졌는지 확인하기 전 기다리는 시간');
+  add('비밀번호 입력 호출 2곳뿐 (순차 입력 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 2, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
 
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
