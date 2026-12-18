@@ -33,7 +33,7 @@ const mutants = [
   ['@grant 추가', original.replace('// @run-at', '// @grant GM_openInTab\n// @run-at')],
   ['콘솔에 비밀번호 변수 출력', original.replace("log('비밀번호 입력을 완료했습니다: '", "console.log(savedPw); log('x'")],
   ['alert 에 비밀번호 출력', original.replace("window.alert('비밀번호를 저장했습니다.')", 'window.alert(typed)')],
-  ['비밀번호 하드코딩', original.replace('GM_setValue(KEY_PASSWORD, typed);', "GM_setValue(KEY_PASSWORD, 'hunter2');")],
+  ['비밀번호 하드코딩', original.replace('GM_setValue(passwordKey(), typed);', "GM_setValue(passwordKey(), 'hunter2');")],
   ['ALLOWED_HOSTS 에 도메인 추가', original.replace("'mypikpak.com']", "'mypikpak.com', 'evil.com']")],
   ['hostname 검증 제거', original.replace('if (!isAllowedHost(location.hostname) || location.protocol !== \'https:\') {\n    return;\n  }', '')],
   ['함수 주석 제거', original.replace('// 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.\n', '')],

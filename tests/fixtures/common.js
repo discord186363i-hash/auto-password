@@ -8,7 +8,7 @@
     nobtn: params.get('nobtn') === '1'
   };
   // 페이지가 받은 이벤트/제출 횟수를 기록하는 장부
-  window.__t = { input: 0, change: 0, accepted: null, submits: 0 };
+  window.__t = { input: 0, change: 0, accepted: null, submits: 0, wrong: 0 };
 
   var proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
 
@@ -44,6 +44,11 @@
   // 버튼을 눌렀을 때 "제출 1회"로 기록합니다. (실제 이동은 막음)
   window.wireButton = function (btn) {
     btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.submits++; });
+  };
+
+  // 누르면 안 되는 버튼(닫기, 로그인 등)에 붙입니다. 눌리면 wrong 횟수가 올라갑니다.
+  window.wireDecoy = function (btn) {
+    btn.addEventListener('click', function (e) { e.preventDefault(); window.__t.wrong++; });
   };
 
   // churn=1 이면 0.1초마다 새 비밀번호 입력창을 20번 추가합니다. (화면이 계속 바뀌는 SPA 흉내)

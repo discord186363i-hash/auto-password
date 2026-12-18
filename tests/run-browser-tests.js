@@ -61,8 +61,12 @@ async function openPage(browser, opts) {
   return rec;
 }
 const url = function (host, fx, q) { return 'https://' + host + '/f/' + fx + (q ? '?' + q : ''); };
-const normal = { autofill_password: DUMMY, autofill_dry_run: false }; // 일반 모드 + 가짜 비밀번호
-const dry = { autofill_password: DUMMY, autofill_dry_run: true };   // 테스트 모드 ON
+// 비밀번호는 사이트별로 저장됩니다. (키: autofill_password:<도메인>)
+const pwKey = function (host) { return 'autofill_password:' + host; };
+const normalFor = function (host) { const o = { autofill_dry_run: false }; o[pwKey(host)] = DUMMY; return o; }; // 일반 모드 + 가짜 비밀번호
+// 막힌 주소 테스트용: 4개 사이트 + 그 주소의 도메인 모두에 비밀번호가 저장돼 있어도 실행되지 않아야 합니다.
+const normalForAll = function (u) { const o = { autofill_dry_run: false }; SITES.forEach(function (x) { o[pwKey(x.host)] = DUMMY; }); o[pwKey(new URL(u).hostname)] = DUMMY; return o; };
+const dryFor = function (host) { const o = { autofill_dry_run: true }; o[pwKey(host)] = DUMMY; return o; };    // 테스트 모드 ON
 
 // 모든 테스트에서 공통으로 확인하는 안전 조건: 비밀번호 노출 없음 / 외부 통신 없음 / 오류 없음
 function assertClean(rec) {
@@ -92,11 +96,12 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // (a) 허용 도메인에서만 동작
   for (const s of SITES) {
     await test('(a) 허용 도메인에서 동작: ' + s.host, async function () {
-      const r = await openPage(browser, { store: normal });
+      const r = await openPage(browser, { store: normalFor(s.host) });
       await r.goto(url(s.host, s.fx));
       await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
       eq(await val(r), DUMMY, '입력된 값이 다름');
       assert(r.page && (await r.page.evaluate(function () { return window.__gm.menus.length; })) === 3, '메뉴 3개 등록 안 됨');
+      eq((await t(r)).wrong, 0, '누르면 안 되는 버튼(닫기/로그인 등)이 눌림');
       assertClean(r); await r.ctx.close();
     });
   }
@@ -106,7 +111,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   ];
   for (const u of blocked) {
     await test('(a) 허용 안 된 주소에서는 전혀 실행 안 됨: ' + u.replace('/f/', ' /f/'), async function () {
-      const r = await openPage(browser, { store: normal });
+      const r = await openPage(browser, { store: normalForAll(u) });
       await r.goto(u);
       await r.page.waitForSelector('#pw', { state: 'attached', timeout: 5000 });
       await sleep(1800);
@@ -123,7 +128,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // (b) 1초 뒤 동적으로 나타나는 입력창
   for (const s of SITES) {
     await test('(b) 1초 뒤 나타나는 입력창 감지·입력: ' + s.host, async function () {
-      const r = await openPage(browser, { store: normal });
+      const r = await openPage(browser, { store: normalFor(s.host) });
       await r.goto(url(s.host, s.fx, 'delay=1000'));
       await sleep(300);
       const early = await r.page.evaluate(function () { return Array.prototype.map.call(document.querySelectorAll('input[type=password]'), function (e) { return e.value; }); });
@@ -138,7 +143,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // (c) React/Vue 방식 이벤트
   for (const s of SITES) {
     await test('(c) input/change 이벤트 + 프레임워크가 값을 인정: ' + s.host, async function () {
-      const r = await openPage(browser, { store: normal });
+      const r = await openPage(browser, { store: normalFor(s.host) });
       await r.goto(url(s.host, s.fx));
       await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
       const st = await t(r);
@@ -153,7 +158,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   for (const s of SITES) {
     for (const mode of ['명시적 ON', '저장값 없음(기본 ON)']) {
       await test('(d) 테스트 모드 - 초록 테두리 + 입력/제출 안 함 [' + mode + ']: ' + s.host, async function () {
-        const r = await openPage(browser, { store: mode === '명시적 ON' ? dry : { autofill_password: DUMMY } });
+        const r = await openPage(browser, { store: mode === '명시적 ON' ? dryFor(s.host) : (function () { const o = {}; o[pwKey(s.host)] = DUMMY; return o; })() });
         await r.goto(url(s.host, s.fx, 'delay=500'));
         await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && getComputedStyle(e).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 6000 });
         await sleep(1500);
@@ -177,23 +182,24 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // (e) 일반 모드: 딱 1회, 무한 루프 없음 (화면이 계속 바뀌는 churn 상황 포함)
   for (const s of SITES) {
     await test('(e) 일반 모드 입력·제출 딱 1회 (화면 계속 변경 중에도): ' + s.host, async function () {
-      const r = await openPage(browser, { store: normal });
+      const r = await openPage(browser, { store: normalFor(s.host) });
       await r.goto(url(s.host, s.fx, 'delay=500&churn=1'));
       await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 6000 });
       await sleep(3500); // churn(2초) 이후까지 충분히 기다리며 추가 실행이 없는지 관찰
       const st = await t(r);
       eq(st.submits, 1, '제출 횟수가 1이 아님');
+      eq(st.wrong, 0, '누르면 안 되는 버튼이 눌림');
       eq(st.input, 1, 'input 이벤트가 1회가 아님(반복 입력)');
       eq(st.change, 1, 'change 이벤트가 1회가 아님(반복 입력)');
-      const filled = await r.page.evaluate(function (d) { return Array.prototype.filter.call(document.querySelectorAll('input[type=password]'), function (e) { return e.value === d; }).length; }, DUMMY);
+      const filled = await r.page.evaluate(function (d) { return Array.prototype.filter.call(document.querySelectorAll('input'), function (e) { return e.value === d; }).length; }, DUMMY);
       eq(filled, 1, '값이 들어간 입력창이 1개가 아님');
-      const total = await r.page.evaluate(function () { return document.querySelectorAll('input[type=password]').length; });
+      const total = await r.page.evaluate(function () { return document.querySelectorAll('input').length; });
       assert(total >= 20, 'churn 상황이 재현되지 않음(입력창 ' + total + '개)');
       assertClean(r); await r.ctx.close();
     });
   }
   await test('(e) 제출 버튼 없는 form 은 form 제출로 1회 처리: kio.ac', async function () {
-    const r = await openPage(browser, { store: normal });
+    const r = await openPage(browser, { store: normalFor('kio.ac') });
     await r.goto(url('kio.ac', 'kio', 'nobtn=1'));
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
     await sleep(1500);
@@ -201,7 +207,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assertClean(r); await r.ctx.close();
   });
   await test('(e) 새로고침(비밀번호 틀림 상황)해도 같은 주소에선 재입력 안 함 + 다른 주소는 정상 동작', async function () {
-    const r = await openPage(browser, { store: normal });
+    const r = await openPage(browser, { store: normalFor('kio.ac') });
     await r.goto(url('kio.ac', 'kio'));
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
     await r.page.reload({ waitUntil: 'domcontentloaded' });
@@ -211,6 +217,17 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assert(r.logs.some(function (l) { return l.indexOf('반복하지 않습니다') !== -1; }), '반복 방지 로그가 없음');
     await r.goto(url('kio.ac', 'kio', 'other=1'));
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+    assertClean(r); await r.ctx.close();
+  });
+
+  // 추가) 사이트별 비밀번호는 서로 섞이지 않음
+  await test('(추가) 다른 사이트용으로 저장된 비밀번호는 사용하지 않음 (mypikpak 에 kio.ac 비밀번호만 저장)', async function () {
+    const r = await openPage(browser, { store: normalFor('kio.ac') });
+    await r.goto(url('mypikpak.com', 'mypikpak'));
+    await sleep(2000);
+    eq(await val(r), '', '다른 사이트 비밀번호가 입력됨');
+    eq((await t(r)).submits, 0, '제출됨');
+    assert(r.logs.some(function (l) { return l.indexOf('저장된 비밀번호가 없습니다') !== -1; }), '안내 로그 없음');
     assertClean(r); await r.ctx.close();
   });
 
@@ -228,7 +245,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   // 추가) 계정 로그인/회원가입 폼에는 절대 입력하지 않음
   for (const fx of ['login', 'signup']) {
     await test('(추가) 계정 ' + fx + ' 폼에는 입력/제출/표시 안 함 (일반 모드 + 테스트 모드)', async function () {
-      for (const store of [normal, dry]) {
+      for (const store of [normalFor('mypikpak.com'), dryFor('mypikpak.com')]) {
         const r = await openPage(browser, { store: store });
         await r.goto(url('mypikpak.com', fx));
         await r.page.waitForSelector('#pw', { state: 'attached' });
@@ -249,19 +266,19 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.page.waitForSelector('#pw');
     const names = await r.page.evaluate(function () { return window.__gm.menus.map(function (m) { return m.name; }); });
     eq(names.length, 3, '메뉴 개수');
-    assert(names[0].indexOf('비밀번호 설정') !== -1 && names[1].indexOf('비밀번호 삭제') !== -1 && names[2].indexOf('테스트 모드') !== -1, '메뉴 이름: ' + names.join(','));
+    assert(names[0].indexOf('비밀번호 설정') !== -1 && names[0].indexOf('transfer.it') !== -1 && names[1].indexOf('비밀번호 삭제') !== -1 && names[2].indexOf('테스트 모드') !== -1, '메뉴 이름: ' + names.join(','));
     assert(names[2].indexOf('현재: ON') !== -1, '기본값이 ON 으로 표시되지 않음');
     const run = function (i) { return r.page.evaluate(function (n) { window.__gm.menus[n].fn(); }, i); };
     const get = function (k) { return r.page.evaluate(function (key) { return window.__gm.get(key); }, k); };
     r.promptAnswer = null; await run(0);
-    assert(!(await get('autofill_password')), '취소했는데 저장됨');
+    assert(!(await get('autofill_password:transfer.it')), '취소했는데 저장됨');
     r.promptAnswer = ''; await run(0);
-    assert(!(await get('autofill_password')), '빈 값이 저장됨');
+    assert(!(await get('autofill_password:transfer.it')), '빈 값이 저장됨');
     r.promptAnswer = DUMMY; await run(0);
-    eq(await get('autofill_password'), DUMMY, '비밀번호 저장 실패');
+    eq(await get('autofill_password:transfer.it'), DUMMY, '비밀번호 저장 실패');
     await run(2); eq(await get('autofill_dry_run'), false, '테스트 모드 OFF 전환 실패');
     await run(2); eq(await get('autofill_dry_run'), true, '테스트 모드 ON 전환 실패');
-    await run(1); assert(!(await get('autofill_password')), '비밀번호 삭제 실패');
+    await run(1); assert(!(await get('autofill_password:transfer.it')), '비밀번호 삭제 실패');
     assertClean(r); await r.ctx.close();
   });
 

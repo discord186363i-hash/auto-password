@@ -33,8 +33,24 @@
   // 이 스크립트가 동작해도 되는 사이트 목록입니다. (@match 와 반드시 같아야 합니다)
   const ALLOWED_HOSTS = ['kio.ac', 'transfer.it', 'workupload.com', 'mypikpak.com'];
 
+  // 사이트마다 입력창/제출 버튼 생김새가 달라서, 확인된 구조를 사이트별로 적어 둡니다.
+  //  - inputSelector : 비밀번호 입력창을 찾는 CSS 선택자
+  //  - submitSelector: 제출 버튼을 찾는 CSS 선택자 ('' 이면 일반적인 버튼 규칙 사용)
+  //  - submitText    : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
+  const SITE_RULES = {
+    'kio.ac': { inputSelector: 'input[type="password"]', submitSelector: 'button[data-submit="true"]', submitText: [] },
+    'transfer.it': { inputSelector: 'input[type="password"]', submitSelector: '', submitText: [] },
+    'workupload.com': { inputSelector: 'input[type="password"]', submitSelector: 'button[type="submit"]', submitText: [] },
+    // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
+    'mypikpak.com': {
+      inputSelector: 'input[type="password"], input[type="text"][placeholder*="password" i]',
+      submitSelector: '',
+      submitText: ['View File(s)']
+    }
+  };
+
   // 브라우저 내부 저장소에 쓰는 이름표(키)입니다.
-  const KEY_PASSWORD = 'autofill_password'; // 저장된 비밀번호
+  const KEY_PASSWORD_PREFIX = 'autofill_password:'; // 사이트별 비밀번호 (뒤에 사이트 주소가 붙음)
   const KEY_DRY_RUN = 'autofill_dry_run';   // 테스트 모드 ON/OFF (저장된 값이 없으면 ON)
 
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
@@ -89,6 +105,16 @@
 
   // ===== 4. 저장소(메뉴) 관련 =====
 
+  // 지금 사이트 전용 비밀번호 저장 이름표를 만듭니다. (예: autofill_password:kio.ac)
+  function passwordKey() {
+    return KEY_PASSWORD_PREFIX + location.hostname;
+  }
+
+  // 지금 사이트의 규칙(입력창/버튼 찾는 방법)을 돌려줍니다.
+  function currentRule() {
+    return SITE_RULES[location.hostname];
+  }
+
   // 테스트 모드가 켜져 있는지 확인합니다. (저장된 값이 없으면 안전하게 ON)
   function isDryRun() {
     return GM_getValue(KEY_DRY_RUN, true) !== false;
@@ -96,20 +122,20 @@
 
   // 메뉴 "비밀번호 설정/변경": 입력창을 띄워 비밀번호를 받아 브라우저 내부에만 저장합니다.
   function setPasswordFromMenu() {
-    const typed = window.prompt('저장할 비밀번호를 입력하세요. (이 브라우저 안에만 저장됩니다)');
+    const typed = window.prompt(location.hostname + ' 에서 쓸 비밀번호를 입력하세요. (이 사이트 전용, 이 브라우저 안에만 저장됩니다)');
     if (typed === null) { return; }          // 취소를 누르면 아무것도 바꾸지 않음
     if (typed === '') {
       window.alert('빈 비밀번호는 저장할 수 없습니다.');
       return;
     }
-    GM_setValue(KEY_PASSWORD, typed);
+    GM_setValue(passwordKey(), typed);
     window.alert('비밀번호를 저장했습니다.');
   }
 
   // 메뉴 "비밀번호 삭제": 저장된 비밀번호를 지웁니다.
   function clearPasswordFromMenu() {
-    GM_setValue(KEY_PASSWORD, '');
-    window.alert('저장된 비밀번호를 삭제했습니다.');
+    GM_setValue(passwordKey(), '');
+    window.alert(location.hostname + ' 의 저장된 비밀번호를 삭제했습니다.');
   }
 
   // 메뉴 "테스트 모드 ON/OFF 전환": 현재 상태를 반대로 바꿉니다.
@@ -121,8 +147,8 @@
 
   // 템퍼몽키 아이콘 메뉴에 3개 항목을 등록합니다.
   function registerMenus() {
-    GM_registerMenuCommand('비밀번호 설정/변경', setPasswordFromMenu);
-    GM_registerMenuCommand('비밀번호 삭제', clearPasswordFromMenu);
+    GM_registerMenuCommand('비밀번호 설정/변경 (' + location.hostname + ')', setPasswordFromMenu);
+    GM_registerMenuCommand('비밀번호 삭제 (' + location.hostname + ')', clearPasswordFromMenu);
     GM_registerMenuCommand('테스트 모드 ON/OFF 전환 (현재: ' + (isDryRun() ? 'ON' : 'OFF') + ')', toggleDryRunFromMenu);
   }
 
@@ -180,7 +206,7 @@
   // 페이지에서 사용 가능한 첫 번째 비밀번호 입력창을 찾습니다. 없으면 null.
   function findPasswordInput() {
     // type="password" 인 모든 입력창을 모은 뒤, 사용 가능한 첫 번째만 고릅니다.
-    const list = document.querySelectorAll('input[type="password"]');
+    const list = document.querySelectorAll(currentRule().inputSelector);
     for (let i = 0; i < list.length; i++) {
       if (isUsable(list[i])) { return list[i]; }
     }
@@ -188,20 +214,44 @@
   }
 
   // 비밀번호 입력창 근처의 "제출 버튼"을 찾습니다. 못 찾으면 null.
+  // 사이트별 규칙(선택자/버튼 글자)이 있으면 그것만 사용해서, 닫기 버튼 같은 엉뚱한 버튼을 누르지 않게 합니다.
   function findSubmitButton(input) {
-    const selector = 'button[type="submit"], input[type="submit"], button:not([type]), [role="button"]';
-    // 입력창이 <form> 안에 있으면 그 form 안에서만 찾습니다.
-    if (input.form) {
-      return input.form.querySelector(selector);
-    }
-    // form 이 없으면 부모 방향으로 최대 5단계 올라가며 가까운 버튼을 찾습니다.
-    let node = input.parentElement;
-    for (let depth = 0; node && depth < 5; depth++) {
-      const found = node.querySelector(selector);
+    // 이 사이트에 맞는 규칙을 가져옵니다.
+    const rule = currentRule();
+    // 사이트별 전용 규칙이 있는지 여부 (있으면 더 엄격하게 찾음)
+    const hasSpecificRule = !!rule.submitSelector || rule.submitText.length > 0;
+    const genericSelector = 'button[type="submit"], input[type="submit"], button:not([type]), [role="button"]';
+    const selector = rule.submitSelector || genericSelector;
+    // 입력창이 <form> 안에 있으면 그 form 안에서만, 아니면 부모 방향으로 올라가며(규칙이 있으면 최대 8단계, 없으면 5단계) 찾습니다.
+    const maxDepth = hasSpecificRule ? 8 : 5;
+    // 시작 위치: form 이 있으면 form, 없으면 입력창의 바로 윗 칸
+    let node = input.form ? input.form : input.parentElement;
+    for (let depth = 0; node && depth < maxDepth; depth++) {
+      // 현재 영역에서 버튼을 찾아보고, 찾으면 바로 돌려줍니다.
+      const found = pickButton(node, selector, rule.submitText, hasSpecificRule && !rule.submitSelector);
       if (found) { return found; }
+      if (input.form) { break; }
       node = node.parentElement;
     }
     return null;
+  }
+
+  // 한 영역(scope) 안에서 버튼 하나를 고릅니다.
+  // 글자 목록(texts)이 있으면 그 글자를 가진 버튼을 찾고, 없으면 선택자(selector)에 맞는 첫 버튼을 고릅니다.
+  function pickButton(scope, selector, texts, textOnly) {
+    if (texts.length > 0) {
+      // 눌릴 수 있는 모든 버튼 후보를 모읍니다.
+      const all = scope.querySelectorAll('button, [role="button"], input[type="submit"]');
+      for (let i = 0; i < all.length; i++) {
+        const label = (all[i].textContent || all[i].value || '').trim().toLowerCase();
+        for (let j = 0; j < texts.length; j++) {
+          if (label === texts[j].toLowerCase()) { return all[i]; }
+        }
+      }
+      // 글자로만 찾기로 한 사이트에서 못 찾았다면, 엉뚱한 버튼을 누르지 않도록 포기합니다.
+      if (textOnly) { return null; }
+    }
+    return scope.querySelector(selector);
   }
 
   // ===== 7. 값 입력 / 제출 =====
@@ -276,7 +326,7 @@
 
     // ── 일반 모드 ──
     // 일반 모드: 저장된 비밀번호가 있어야 진행합니다.
-    const savedPw = GM_getValue(KEY_PASSWORD, '');
+    const savedPw = GM_getValue(passwordKey(), '');
     if (!savedPw) {
       log('저장된 비밀번호가 없습니다. 템퍼몽키 메뉴에서 먼저 설정해 주세요.');
       return;

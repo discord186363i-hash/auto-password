@@ -8,7 +8,7 @@ function render() {
   var form = document.createElement('form');
   var wrap = document.createElement('div'); var wrap2 = document.createElement('div');
   var inp = makeVueInput(); inp.id = 'pw';
-  var b = document.createElement('input'); b.type = 'submit'; b.id = 'go'; b.value = 'Go';
+  var b = document.createElement('button'); b.type = 'submit'; b.id = 'go'; b.textContent = 'Confirm'; // 실제 사이트와 같은 button[type=submit]
   wireButton(b);
   wrap2.appendChild(inp); wrap.appendChild(wrap2); form.appendChild(wrap); form.appendChild(b);
   document.getElementById('app').appendChild(form);

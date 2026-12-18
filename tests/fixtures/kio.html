@@ -1,18 +1,19 @@
 <!doctype html><html><head><meta charset="utf-8"><title>kio 가짜 페이지</title></head><body>
-<h1>kio 가짜 페이지 (form + React 방식 입력창)</h1><div id="host"></div>
+<h1>kio 가짜 페이지 (실제 구조: form 없는 팝업, 비활성 확인 버튼, 닫기 버튼)</h1><div id="host"></div>
 <!--COMMON-->
 <script>
 function render() {
-  var form = document.createElement('form');
-  var inp = makeReactInput(); inp.id = 'pw'; inp.name = 'password';
-  form.appendChild(inp);
-  if (!__params.nobtn) {
-    var b = document.createElement('button'); b.type = 'submit'; b.id = 'go'; b.textContent = '확인';
-    wireButton(b); form.appendChild(b);
-  }
-  form.addEventListener('submit', function (e) { e.preventDefault(); __t.submits++; });
-  document.getElementById('host').appendChild(form);
-  startChurn(function () { form.appendChild(makeReactInput()); });
+  var dlg = document.createElement('div'); dlg.setAttribute('role', 'dialog'); dlg.id = 'bits-c29';
+  var row = document.createElement('div'); var wrap = document.createElement('div');
+  var inp = makeReactInput(); inp.id = 'pw'; inp.setAttribute('placeholder', 'Enter the password...');
+  var eye = document.createElement('button'); eye.type = 'button'; eye.id = 'eye'; wireDecoy(eye);          // 눈 모양 보기 버튼 (누르면 안 됨)
+  var close = document.createElement('button'); close.setAttribute('data-slot', 'dialog-close'); close.id = 'close'; close.textContent = 'x'; wireDecoy(close); // 닫기 (타입 없음, 누르면 안 됨)
+  var ok = document.createElement('button'); ok.type = 'button'; ok.id = 'go'; ok.setAttribute('data-submit', 'true'); ok.disabled = true; ok.textContent = 'Confirm';
+  wireButton(ok);
+  inp.addEventListener('input', function () { ok.disabled = inp.value.length === 0; }); // 입력하면 확인 버튼이 활성화됨
+  wrap.appendChild(inp); wrap.appendChild(eye); row.appendChild(wrap); row.appendChild(close); row.appendChild(ok); dlg.appendChild(row);
+  document.getElementById('host').appendChild(dlg);
+  startChurn(function () { row.appendChild(makeReactInput()); });
 }
 setTimeout(render, __params.delay);
 </script></body></html>
