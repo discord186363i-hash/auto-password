@@ -196,6 +196,11 @@ function runAudit(src, filePath, opts) {
   add('Enter 키(keydown/keypress/keyup) + form 제출 폴백', /\['keydown', 'keypress', 'keyup'\]/.test(noComments) && /requestSubmit\(\)/.test(noComments) && /pressEnter\(input\)/.test(noComments), '', '확인 버튼을 못 찾아도 Enter 키로 제출을 시도하는지 확인');
   add('재마운트 대응(resolveLiveInput) + 주기 재확인(pollTimer) + 직접 클릭 대기', /function resolveLiveInput/.test(noComments) && /const live = resolveLiveInput\(el, list\[i\]\.secret\);/.test(noComments) && /const live = resolveLiveInput\(el, secret\);/.test(noComments) && /pollTimer = setInterval\(scheduleScan, SCAN_POLL_MS\)/.test(noComments) && /const deadline = Date\.now\(\) \+ MANUAL_WAIT_MS;/.test(noComments), '', '창이 늦게 뜨거나 다시 그려져도 끊기지 않는지 확인');
 
+  // 7-13) 순차 입력의 성공 판정: 입력창이 사라져도 바로 성공으로 단정하지 않고 다시 나타나는지 지켜봄 (transfer.it 은 검사 중 팝업을 숨김)
+  const graceVals = (body.match(/seqGraceMs:\s*(\d+)/g) || []).map(function (x) { return Number(x.match(/\d+/)[0]); });
+  add('사이트별 seqGraceMs 4개 (transfer.it 은 5초 이상)', graceVals.length === 4 && graceVals.every(function (v) { return v >= 2000; }) && /'transfer\.it': \{[\s\S]*?seqGraceMs: (\d+)/.test(body) && Number(body.match(/'transfer\.it': \{[\s\S]*?seqGraceMs: (\d+)/)[1]) >= 5000, graceVals.join(','), '비밀번호 검사 중 팝업이 잠깐 숨는 사이트에서 성공으로 오판하지 않는지 확인');
+  add('입력창이 사라져도 지켜본 뒤에 성공 판정 (waitForReturn)', /function waitForReturn\(i, deadline\)[\s\S]*?findPasswordInput\(true\) !== null[\s\S]*?proceedNext\(i\);[\s\S]*?Date\.now\(\) < deadline/.test(noComments) && /waitForReturn\(i, Date\.now\(\) \+ currentRule\(\)\.seqGraceMs\)/.test(noComments), '', '다시 나타나면 다음 번호로, 끝까지 안 나타나면 성공으로 멈추는지 확인');
+
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
   const missing = [];

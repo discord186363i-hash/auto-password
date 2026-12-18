@@ -45,8 +45,10 @@
   //  - submitText     : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
   //  - allowNewPassword: true 면 autocomplete="new-password" 입력창도 허용 (이 사이트 비밀번호 창이 그렇게 만들어져 있을 때만)
   //  - watchLimitMs   : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
+  //  - seqGraceMs     : 순차 입력에서 제출 뒤 입력창이 사라졌을 때, "성공"으로 확정하기 전에 다시 나타나는지 기다리는 시간(ms).
+  //                     (transfer.it 은 비밀번호를 검사하는 동안 팝업을 잠깐 숨겼다가, 틀리면 에러와 함께 다시 보여 주기 때문)
   const SITE_RULES = {
-    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
+    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
     // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(name="msg-dialog-input")과 확인(OK) 버튼.
     // ⚠ 팝업의 눈 모양(비밀번호 보기) 아이콘을 누르면 입력창이 type="password" → type="text" 로 바뀌므로, type 이 아니라 name 으로 먼저 찾습니다.
     // 업로드 화면에 숨어 있는 "Set password" 입력창은 이름이 달라서 일부러 제외됩니다.
@@ -62,16 +64,18 @@
       ],
       submitText: [],
       allowNewPassword: true,
-      watchLimitMs: 600000
+      watchLimitMs: 600000,
+      seqGraceMs: 8000
     },
-    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
+    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
     // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
     'mypikpak.com': {
       inputSelectors: ['input[type="password"]', 'input[type="text"][placeholder*="password" i]'],
       submitSelectors: [],
       submitText: ['View File(s)'],
       allowNewPassword: false,
-      watchLimitMs: 60000
+      watchLimitMs: 60000,
+      seqGraceMs: 3000
     }
   };
 
@@ -94,6 +98,7 @@
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
   const SEQ_KEY_PREFIX = 'autofill_seq:'; // 순차 자동 입력 진행 상황을 기록하는 sessionStorage 이름표 (뒤에 현재 주소가 붙음)
   const SEQ_WAIT_MS = 1400;              // 한 번 입력·제출한 뒤 결과를 기다리는 시간(1.4초) — 입력창이 사라졌는지 확인
+  const SEQ_POLL_MS = 250;               // 입력창이 사라진 뒤 "다시 나타나는지" 확인하는 간격(0.25초)
   const SEQ_TTL_MS = 120000;             // 진행 기록 유효 시간(2분). 이 시간이 지나면 처음(1번)부터 다시 시작 가능
   // 아래 2개는 목록의 안전한 개수/길이 제한입니다. (자동 입력은 목록 개수를 넘어 시도하지 않음)
   const LIST_MAX_ITEMS = 20;             // 선택 입력 목록에 넣을 수 있는 최대 개수
@@ -655,21 +660,44 @@
       }, SUBMIT_DELAY_MS);
     }
 
-    // 기다린 뒤: 입력창이 사라졌으면 성공으로 보고 중단, 남아 있으면 다음 번호로 진행합니다.
-    function afterWait(i) {
+    // 다음 번호로 넘어갑니다. 마지막 번호까지 모두 시도했다면 완전히 멈춥니다. (무한 반복 방지)
+    function proceedNext(i) {
       if (token !== seqToken) { return; }
-      if (findPasswordInput(true) === null) {
-        log('입력창이 사라져 성공으로 보고 멈춥니다.');
-        setStatus('성공한 것 같아요. 자동 입력을 멈췄어요.');
-        return;
-      }
-      // 마지막 번호까지 모두 시도했다면 완전히 멈춥니다. (무한 반복 방지)
       if (i + 1 >= total) {
         log('마지막 번호까지 모두 시도했습니다. 자동 입력을 멈춥니다.');
         setStatus('모든 번호를 시도했어요. 항목을 직접 눌러 주세요.');
         return;
       }
       attempt(i + 1);
+    }
+
+    // 입력창이 사라진 뒤: 바로 "성공"이라고 단정하지 않고, 정해진 시간(seqGraceMs) 동안 다시 나타나는지 지켜봅니다.
+    // (사이트가 비밀번호를 검사하는 동안 팝업을 숨겼다가, 틀리면 에러와 함께 다시 보여 주는 경우가 있기 때문)
+    //  - 다시 나타나면 → 틀린 것이므로 다음 번호로 진행
+    //  - 끝까지 안 나타나면 → 성공으로 보고 멈춤
+    function waitForReturn(i, deadline) {
+      if (token !== seqToken) { return; }
+      if (findPasswordInput(true) !== null) {
+        log('입력창이 다시 나타났습니다. 틀린 것으로 보고 다음 번호로 진행합니다.');
+        proceedNext(i);
+        return;
+      }
+      if (Date.now() < deadline) {
+        setTimeout(function () { waitForReturn(i, deadline); }, SEQ_POLL_MS);
+        return;
+      }
+      log('입력창이 사라진 채로 유지되어 성공으로 보고 멈춥니다.');
+      setStatus('성공한 것 같아요. 자동 입력을 멈췄어요.');
+    }
+
+    // 제출 결과를 잠시 기다린 뒤: 입력창이 그대로 있으면 틀린 것(다음 번호), 안 보이면 위의 "지켜보기"로 넘어갑니다.
+    function afterWait(i) {
+      if (token !== seqToken) { return; }
+      if (findPasswordInput(true) !== null) {
+        proceedNext(i);
+        return;
+      }
+      waitForReturn(i, Date.now() + currentRule().seqGraceMs);
     }
 
     // 시작 번호부터 첫 시도를 합니다.

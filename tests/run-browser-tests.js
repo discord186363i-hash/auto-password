@@ -417,6 +417,8 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   const secretsText = function (r, kind) { return picks(r, kind); };
   const picks = function (r, kind) { return ui.texts(r, '.list-' + kind + ' .pick'); };
   const fxLog = function (r) { return r.page.evaluate(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); }); };
+  // 로그에 어떤 문구가 나타날 때까지 기다립니다 (최대 ms)
+  const waitLog = async function (r, phrase, ms) { const end = Date.now() + ms; while (Date.now() < end) { if (r.logs.some(function (l) { return l.indexOf(phrase) !== -1; })) { return true; } await sleep(200); } return false; };
   const secretsOf = function (r, kind) { return ui.gm(r, listKeyFor(kind)).then(function (l) { return (l || []).map(function (x) { return x.secret; }); }); };
 
   await test('(UI) 별명 입력칸이 없음: 입력칸은 "추가" 줄에 비밀번호용 1개씩뿐이고 type=text(글자가 그대로 보임)·autocomplete=off·spellcheck=false', async function () {
@@ -676,7 +678,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       eq(await r.page.$('#pw'), null, '성공했는데 입력창이 남아 있음');
       const st = await t(r);
       eq(st.submits, 2, '제출 횟수'); eq(st.wrong, 0, '잘못된 버튼 클릭');
-      assert(r.logs.some(function (l) { return l.indexOf('성공으로 보고 멈춥니다') !== -1; }), '성공 중단 로그가 없음');
+      assert(await waitLog(r, '성공으로 보고 멈춥니다', s.host === 'transfer.it' ? 14000 : 8000), '성공 중단 로그가 없음');
       assertClean(r); await r.ctx.close();
     });
   }
@@ -1261,6 +1263,27 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
     await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
     eq(await r.page.evaluate(function () { return window.__t.composed === true; }), true, 'input 이벤트가 Shadow DOM 밖으로 전달되지 않음(composed 아님)');
+    assertClean(r); await r.ctx.close();
+  });
+  for (const verifyMs of [2200, 4500]) {
+    await test('(transfer) 실제 동작 재현: 비밀번호 검사 중 팝업이 ' + (verifyMs / 1000) + '초간 숨겨졌다가 틀리면 에러와 함께 다시 나타남 → 틀린 1번 뒤 2번을 이어서 시도, 맞으면 사라진 채 유지되어 성공 중단', async function () {
+      const r = await openPage(browser, { store: seqStore('transfer.it') });
+      await r.goto(url('transfer.it', 'transfer', 'verify=' + verifyMs + '&ok=' + DUMMY2));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 25000 });
+      assert(await waitLog(r, '입력창이 다시 나타났습니다', 1000) || r.logs.some(function (l) { return l.indexOf('입력창이 다시 나타났습니다') !== -1; }), '숨겨졌다 다시 나타난 입력창을 "틀림"으로 인식한 로그가 없음');
+      assert(await waitLog(r, '사라진 채로 유지되어 성공으로 보고 멈춥니다', 14000), '성공 확정 로그가 없음');
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '시도 순서/횟수 (3번을 시도하면 안 됨)');
+      assert(!r.logs.some(function (l) { return l.indexOf('마지막 번호까지') !== -1; }), '성공했는데 마지막 번호 정지 로그가 남');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(transfer) 검사 중 팝업이 숨겨지는 사이트에서 모두 틀리면: 정확히 3번만 시도하고 완전히 멈춤', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'verify=2200&ok=NOPE'));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 3; }, null, { timeout: 30000 });
+    assert(await waitLog(r, '마지막 번호까지 모두 시도했습니다', 12000), '마지막 번호 정지 로그가 없음');
+    await sleep(3000);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify(SECRETS3), '시도 순서/횟수');
     assertClean(r); await r.ctx.close();
   });
   await test('(transfer) 사용자가 나중에(5초 뒤) Download all 을 눌러도 자동 입력이 계속 기다렸다가 동작 (감시 10분)', async function () {

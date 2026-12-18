@@ -78,6 +78,8 @@ const mutants = [
   ['재마운트 보정 제거', original.replace('const live = resolveLiveInput(el, list[i].secret);', 'const live = el;')],
   ['주기 재확인 제거', original.replace('pollTimer = setInterval(scheduleScan, SCAN_POLL_MS);', '')],
   ['직접 클릭 대기 제거', original.replace('const deadline = Date.now() + MANUAL_WAIT_MS;', 'const deadline = 0; // MANUAL_WAIT_MS 제거')],
+  ['입력창이 사라지면 바로 성공으로 판정', original.replace('waitForReturn(i, Date.now() + currentRule().seqGraceMs);', "log('성공'); return;")],
+  ['transfer.it 지켜보는 시간을 1초로 축소', original.replace('seqGraceMs: 8000', 'seqGraceMs: 1000')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 
