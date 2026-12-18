@@ -70,6 +70,14 @@ const mutants = [
   ['드래그 직후 클릭 차단 제거', original.replace("Date.now() - lastDragEndAt < DRAG_CLICK_BLOCK_MS) { return; }", "false) { return; }")],
   ['끌 때 비밀번호를 전달', original.replace("e.dataTransfer.setData('text/plain', 'autofill-item');", "e.dataTransfer.setData('text/plain', item.secret);")],
   ['grabbing 커서 제거', original.replace("'.item.dragging { opacity: .45; cursor: grabbing; }',", "'.item.dragging { opacity: .45; }',")],
+  ['transfer.it 입력창을 type=password 로만 찾도록 되돌림', original.replace("'input[name=\"msg-dialog-input\"]',", "'input[type=\"password\"][name=\"msg-dialog-input\"]',")],
+  ['Shadow DOM 탐색 제거', original.replace('if (el.shadowRoot) {', 'if (false) {')],
+  ['우리 패널 제외 제거', original.replace('return !isOwnElement(el) && !el.disabled', 'return !el.disabled')],
+  ['가시성에 offsetParent 사용', original.replace('return rect.width > 0 && rect.height > 0;', 'return el.offsetParent !== null && rect.width > 0 && rect.height > 0;')],
+  ['Enter 키 폴백 제거', original.replace("['keydown', 'keypress', 'keyup'].forEach", "['keydown'].forEach")],
+  ['재마운트 보정 제거', original.replace('const live = resolveLiveInput(el, list[i].secret);', 'const live = el;')],
+  ['주기 재확인 제거', original.replace('pollTimer = setInterval(scheduleScan, SCAN_POLL_MS);', '')],
+  ['직접 클릭 대기 제거', original.replace('const deadline = Date.now() + MANUAL_WAIT_MS;', 'const deadline = 0; // MANUAL_WAIT_MS 제거')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 

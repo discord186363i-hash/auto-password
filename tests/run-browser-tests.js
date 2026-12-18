@@ -55,7 +55,9 @@ async function openPage(browser, opts) {
   });
   if (opts.inject !== false) {
     // 패널은 "닫힌" Shadow DOM 이라 밖에서 못 들여다봅니다. 테스트에서만 attachShadow 를 가로채 root 를 보관합니다.
-    await page.addInitScript({ content: '(function(){var o=Element.prototype.attachShadow;window.__shadows=[];Element.prototype.attachShadow=function(i){var r=o.call(this,i);window.__shadows.push(r);return r;};})();' });
+    // 우리 패널의 Shadow DOM(host: data-autofill-host)만 보관합니다. (사이트가 만드는 Shadow DOM 은 기록하지 않음)
+    // openShadow 옵션이면 "최악의 경우"를 흉내내려고 우리 패널의 Shadow DOM 을 일부러 open 모드로 만듭니다.
+    await page.addInitScript({ content: '(function(){var o=Element.prototype.attachShadow;window.__shadows=[];Element.prototype.attachShadow=function(i){var own=this.hasAttribute&&this.hasAttribute("data-autofill-host");var init=(own&&' + (opts.openShadow ? 'true' : 'false') + ')?Object.assign({},i,{mode:"open"}):i;var r=o.call(this,init);if(own){window.__shadows.push(r);}return r;};})();' });
     // 클립보드 모킹: navigator.clipboard.readText 를 가짜로 바꿔, 읽은 횟수를 세고 성공/빈값/거부/미지원 상황을 흉내냅니다.
     if (opts.clip) {
       await page.addInitScript({ content: '(function(){window.__clip=' + JSON.stringify({ mode: opts.clip.mode, text: opts.clip.text || '', calls: 0 }) + ';' +
@@ -836,7 +838,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
     await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 0);
-    await sleep(500);
+    await sleep(4800);   // (입력창이 늦게 뜰 수 있어서 4초 기다린 뒤에 안내합니다)
     assert((await ui.text(r, '.status')).indexOf('찾지 못') !== -1, '안내 문구가 없음');
     eq((await t(r)).submits, 0, '제출됨');
     assertClean(r); await r.ctx.close();
@@ -1143,6 +1145,177 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assert(info.bodyFamily.indexOf('Hakgyoansim') === -1, '사이트 본문 글꼴이 바뀜');
     assertClean(r); await r.ctx.close();
   });
+
+  // ============ transfer.it 실제 구조 재현 테스트 ============
+  // (실제 원인: 팝업의 눈 모양 아이콘을 누르면 입력창이 type=password → type=text 로 바뀜. 그 밖에 지연·페이드·재마운트·Shadow DOM·iframe·fixed 상황도 함께 검증)
+  const deepInfo = function (r) {
+    return r.page.evaluate(function () {
+      var out = [];
+      function walk(root, where) {
+        var e = root.querySelector('#pw'); if (e) { out.push({ where: where, value: e.value, type: e.type }); }
+        Array.prototype.forEach.call(root.querySelectorAll('*'), function (el) {
+          if (el.shadowRoot && !el.hasAttribute('data-autofill-host')) { walk(el.shadowRoot, where + '>shadow'); }
+          if (el.tagName === 'IFRAME' && el.contentDocument) { walk(el.contentDocument, where + '>iframe'); }
+        });
+      }
+      walk(document, 'doc'); return out;
+    });
+  };
+  const TMODES = [
+    { name: '기본', q: '' },
+    { name: '처음부터 type=text (눈 아이콘으로 바뀐 상태)', q: 'typetext=1&eye=1' },
+    { name: '열린 Shadow DOM 안', q: 'shadow=1' },
+    { name: '같은 출처 iframe 안', q: 'iframe=1' },
+    { name: '팝업이 계속 다시 그려짐(재마운트)', q: 'remount=4' },
+    { name: '서서히 나타남(opacity 0→1)', q: 'fade=800' },
+    { name: '입력창이 position: fixed', q: 'fixed=1' },
+    { name: '버튼 클릭 3초 뒤에 늦게 뜸', q: 'lateopen=3000' }
+  ];
+  const tq = function (m, extra) { return [extra, m.q].filter(Boolean).join('&'); };
+
+  await test('(transfer) 눈 모양 아이콘을 누르면 type 이 text 로 바뀌어도(실제 원인) 입력창을 찾아 입력·제출, 다시 눌러 password 로 돌아와도 동작', async function () {
+    for (const back of [false, true]) {
+      const r = await openPage(browser, { store: listStore() });
+      await r.goto(url('transfer.it', 'transfer', 'manual=1&eye=1'));
+      await r.page.waitForSelector('#dl');
+      await r.page.click('#dl');
+      await r.page.waitForSelector('#pw', { state: 'visible' });
+      await r.page.evaluate(function () { window.__allowEye = true; document.querySelector('.js-toggle-pass').click(); });
+      eq((await deepInfo(r))[0].type, 'text', '눈 아이콘을 눌렀는데 type 이 text 로 바뀌지 않음(테스트 장치 점검)');
+      if (back) { await r.page.evaluate(function () { document.querySelector('.js-toggle-pass').click(); }); eq((await deepInfo(r))[0].type, 'password', 'password 로 돌아오지 않음'); }
+      await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
+      await sleep(800);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '입력·제출 결과');
+      assert((await ui.text(r, '.status')).indexOf('찾지 못') === -1, '"찾지 못했어요" 안내가 뜸');
+      const st = await t(r); eq(st.wrong, 0, '잘못된 버튼 클릭'); eq(st.accepted, DUMMY2, '프레임워크가 값을 인정하지 않음');
+      assertClean(r); await r.ctx.close();
+    }
+  });
+
+  for (const m of TMODES) {
+    await test('(transfer) 선택 입력 클릭 [' + m.name + ']: 입력창·확인 버튼을 찾아 입력+제출 1회, "찾지 못했어요" 없음', async function () {
+      const r = await openPage(browser, { store: listStore() });
+      await r.goto(url('transfer.it', 'transfer', tq(m, 'manual=1')));
+      await r.page.waitForSelector('#dl');
+      await r.page.click('#dl');                       // 사용자가 Download all 클릭
+      await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);   // 팝업이 뜨기 전/도중에 눌러도 기다렸다가 처리
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 9000 });
+      await sleep(1600);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '입력·제출 결과(1회, 올바른 값)');
+      assert((await ui.text(r, '.status')).indexOf('찾지 못') === -1, '"찾지 못했어요" 안내가 뜸: ' + (await ui.text(r, '.status')));
+      eq((await t(r)).wrong, 0, '잘못된 버튼(닫기/취소/Download all) 클릭');
+      eq(await r.page.evaluate(function () { return document.getElementById('it-set-link-password').value; }), '', '숨은 Set password 칸에 값이 입력됨');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  for (const m of TMODES) {
+    await test('(transfer) 클립보드 바로 입력 [' + m.name + ']: 공백 제거 후 입력+제출 1회', async function () {
+      const r = await openPage(browser, { store: { autofill_dry_run: false, autofill_auto_on: false }, clip: { mode: 'text', text: '  DUMMY_TEST_PW_CLIP \n' } });
+      await r.goto(url('transfer.it', 'transfer', tq(m, 'manual=1')));
+      await r.page.waitForSelector('#dl');
+      await r.page.click('#dl');
+      await ui.click(r, '.fab'); await ui.click(r, '.clip');
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 9000 });
+      await sleep(1600);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify(['DUMMY_TEST_PW_CLIP']), '입력·제출 결과');
+      eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  for (const m of TMODES) {
+    await test('(transfer) 순차 자동 입력 [' + m.name + ']: 1번 입력·제출 → 입력창이 남아 2번 → 성공(입력창 사라짐)하면 중단', async function () {
+      const r = await openPage(browser, { store: seqStore('transfer.it') });
+      await r.goto(url('transfer.it', 'transfer', tq(m, 'ok=' + DUMMY2)));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 13000 });
+      await sleep(3200);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '시도 순서/횟수 (3번은 시도하면 안 됨)');
+      eq((await deepInfo(r)).length, 0, '성공했는데 입력창이 남아 있음');
+      eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(transfer) 확인 버튼이 없고 Enter 키로만 제출되는 팝업: 선택 입력 클릭·순차 자동 입력 모두 Enter(keydown/keypress/keyup, keyCode 13)로 제출', async function () {
+    let r = await openPage(browser, { store: listStore() });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&enter=1'));
+    await r.page.waitForSelector('#dl'); await r.page.click('#dl');
+    await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
+    await sleep(800);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '선택 입력 Enter 제출 결과');
+    const k = await r.page.evaluate(function () { return window.__t.keys; });
+    eq(JSON.stringify([k.keydown, k.keypress, k.keyup]), JSON.stringify([1, 1, 1]), 'keydown/keypress/keyup 이 한 번씩 전달되어야 함');
+    eq(JSON.stringify(k.codes), JSON.stringify([[13, 13]]), 'keyCode/which 가 13 이 아님');
+    assertClean(r); await r.ctx.close();
+    r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'enter=1&ok=' + DUMMY2));
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 13000 });
+    await sleep(3000);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '순차 입력 Enter 제출 결과');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) Shadow DOM 안의 입력창에도 input 이벤트가 composed 로 전달됨 (문서 쪽 리스너가 받음)', async function () {
+    const r = await openPage(browser, { store: listStore() });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&shadow=1'));
+    await r.page.waitForSelector('#dl'); await r.page.click('#dl');
+    await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
+    eq(await r.page.evaluate(function () { return window.__t.composed === true; }), true, 'input 이벤트가 Shadow DOM 밖으로 전달되지 않음(composed 아님)');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 사용자가 나중에(5초 뒤) Download all 을 눌러도 자동 입력이 계속 기다렸다가 동작 (감시 10분)', async function () {
+    const r = await openPage(browser, { store: seqStore('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1&ok=' + DUMMY));
+    await r.page.waitForSelector('#dl');
+    await sleep(5000);
+    eq((await fxLog(r)).length, 0, '팝업이 뜨기 전에 입력됨');
+    await r.page.click('#dl');
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 9000 });
+    await sleep(2500);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY]), '시도 순서/횟수');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(transfer) 테스트 모드: Shadow DOM / iframe / type=text 팝업에서도 초록 테두리만 (입력·제출 없음)', async function () {
+    for (const q of ['shadow=1', 'iframe=1', 'typetext=1&eye=1']) {
+      const r = await openPage(browser, { store: seqStore('transfer.it', { autofill_dry_run: true }) });
+      await r.goto(url('transfer.it', 'transfer', q));
+      await r.page.waitForFunction(function () {
+        function find(root) { var e = root.querySelector('#pw'); if (e) { return e; } var all = root.querySelectorAll('*'); for (var i = 0; i < all.length; i++) { var x = all[i]; if (x.shadowRoot && !x.hasAttribute('data-autofill-host')) { var f = find(x.shadowRoot); if (f) { return f; } } if (x.tagName === 'IFRAME' && x.contentDocument) { var g = find(x.contentDocument); if (g) { return g; } } } return null; }
+        var e = find(document); return e && (e.ownerDocument.defaultView || window).getComputedStyle(e).borderTopColor === 'rgb(0, 200, 83)';
+      }, null, { timeout: 8000 });
+      await sleep(1500);
+      eq((await deepInfo(r))[0].value, '', q + ': 테스트 모드인데 입력됨'); eq((await t(r)).submits, 0, q + ': 테스트 모드인데 제출됨');
+      assert(r.logs.some(function (l) { return l.indexOf('1번 → 2번 → 3번') !== -1; }), q + ': 예정 순서 로그가 없음');
+      assertClean(r); await r.ctx.close();
+    }
+  });
+
+  // ---- 우리 패널의 입력칸을 사이트 비밀번호 창으로 잘못 잡지 않음 (패널을 일부러 open Shadow DOM 으로 만들어도) ----
+  for (const openShadow of [false, true]) {
+    for (const [host, fx, q, tweak] of [['transfer.it', 'transfer', 'manual=1', 'name'], ['mypikpak.com', 'mypikpak', 'delay=60000', 'placeholder']]) {
+      await test('(transfer) 우리 패널 입력칸을 웹페이지 비밀번호 창으로 잘못 잡지 않음 [' + host + ', 패널 Shadow DOM ' + (openShadow ? 'open(최악의 경우)' : 'closed') + ']', async function () {
+        const r = await openPage(browser, { store: listStore(), openShadow: openShadow });
+        await r.goto(url(host, fx, q));
+        await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+        await ui.click(r, '.fab');
+        // 우리 패널의 입력칸이 사이트 규칙의 선택자와 "똑같이 보이도록" 일부러 속성을 바꿉니다.
+        await r.page.evaluate(function (a) {
+          Array.prototype.forEach.call(window.__shadows[0].querySelectorAll('input[type=text]'), function (e) { if (a === 'name') { e.setAttribute('name', 'msg-dialog-input'); } else { e.setAttribute('placeholder', 'Please enter the password'); } });
+        }, tweak);
+        await ui.click(r, '.list-sel .pick', 0);
+        await sleep(4800);
+        assert((await ui.text(r, '.status')).indexOf('찾지 못') !== -1, '사이트에 입력창이 없는데 패널 입력칸을 잡았음(안내 없음): ' + (await ui.text(r, '.status')));
+        eq(await ui.val(r, '.sel-secret'), '', '패널 입력칸에 값이 입력됨'); eq(await ui.val(r, '.auto-secret'), '', '패널 입력칸에 값이 입력됨');
+        eq((await t(r)).submits, 0, '제출됨');
+        assert((await ui.css(r, '.sel-secret', 'borderTopColor')) !== 'rgb(0, 200, 83)', '패널 입력칸에 초록 테두리가 표시됨');
+        // 자동 감시(테스트 모드)도 패널 입력칸을 잡지 않음
+        await ui.click(r, '.c-dry');
+        await sleep(1500);
+        assert((await ui.css(r, '.sel-secret', 'borderTopColor')) !== 'rgb(0, 200, 83)', '테스트 모드가 패널 입력칸을 감지함');
+        assertClean(r); await r.ctx.close();
+      });
+    }
+  }
 
   await test('(추가) 템퍼몽키 메뉴 2개: 패널 열기/닫기 + 테스트 모드 전환(패널 스위치와 동기화)', async function () {
     const r = await openPage(browser, { store: {} });

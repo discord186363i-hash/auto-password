@@ -29,7 +29,8 @@ kio.ac / transfer.it / workupload.com / mypikpak.com 에서 **왼쪽 하단 🔑
 - **▼/▶ 제목을 누르면** 해당 구역이 접히고 펼쳐지며, 상태가 저장됩니다.
 - **☀️ 라이트 / 🌙 다크**: 패널 위쪽 버튼. 선택이 저장됩니다.
 - **테스트 모드 (기본 ON)**: 켜져 있으면 초록 테두리와 예정 순서(콘솔 로그의 `1번 → 2번 → 3번`)만 표시하고 입력·제출은 하지 않습니다. 확인 후 끄세요.
-- transfer.it 은 **"Download all" 을 누르면** 비밀번호 창이 뜹니다.
+- transfer.it 은 **"Download all" 을 누르면** 비밀번호 창이 뜹니다. (팝업의 눈 모양 아이콘으로 글자를 보이게 해도 동작하고, 팝업이 늦게 뜨면 최대 4초 기다립니다)
+- 입력창은 일반 화면뿐 아니라 **열린 Shadow DOM / 같은 출처 iframe** 안까지 찾고, 확인 버튼을 못 찾으면 Enter 키로 제출을 시도합니다.
 
 ## 폰트 (선택 사항)
 패널은 내 PC 에 설치된 **학교안심 그림일기 OTF R** 폰트를 쓰고(인터넷에서 내려받지 않음), 없으면 기본 글꼴로 보입니다.
@@ -48,3 +49,6 @@ kio.ac / transfer.it / workupload.com / mypikpak.com 에서 **왼쪽 하단 🔑
 npm install     # playwright 설치 (처음 한 번)
 npm test        # 1차 감사 → 감사 도구 자체 검증 → 2차 가상 브라우저 테스트
 ```
+
+## 문제가 생기면 (진단 도구)
+`node tests/diagnose-transfer.js <transfer.it 주소>` 를 실행하면, 비밀번호 창이 뜬 뒤의 실제 구조(입력창 속성, Shadow DOM/iframe 여부)를 출력합니다. (개발용, 본체와 무관)

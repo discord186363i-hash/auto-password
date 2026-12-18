@@ -1,34 +1,87 @@
 <!doctype html><html><head><meta charset="utf-8"><title>transfer 가짜 페이지</title></head><body>
-<h1>transfer 가짜 페이지 (실제 구조: Download all 클릭 후 뜨는 팝업, autocomplete=new-password)</h1>
+<h1>transfer 가짜 페이지 (실제 구조 재현: Download all 클릭 후 팝업, 눈 모양 아이콘으로 type 변경, 열린 Shadow DOM, iframe, 재마운트, 지연·페이드)</h1>
 <!-- 업로드 화면에 숨어 있는 "Set password" 입력창 (건드리면 안 됨) -->
 <form id="upload" style="display:none"><input type="password" id="it-set-link-password" name="it-set-link-password" autocomplete="new-password"></form>
 <button id="dl">Download all</button>
 <div id="app"></div>
 <!--COMMON-->
 <script>
+// 테스트용 옵션 (주소의 ?쿼리):
+//  shadow=1   팝업을 "열린 Shadow DOM" 안에 그림      iframe=1   팝업을 같은 출처 iframe 안에 그림
+//  eye=1      눈 모양 아이콘(a.js-toggle-pass)이 입력창 type 을 password ↔ text 로 바꿈 (실제 transfer.it 동작)
+//  typetext=1 팝업이 처음부터 type=text 로 뜸           remount=N   팝업을 0.25초마다 N번 다시 그림(재마운트)
+//  fade=ms    팝업이 opacity 0 → 1 로 서서히 나타남     fixed=1     입력창 자체가 position: fixed
+//  lateopen=ms  Download all 을 누른 뒤 이 시간 뒤에 팝업이 뜸   manual=1  자동으로 열지 않음(사용자가 눌러야 함)
+//  enter=1    확인(OK) 버튼이 없고, 입력창에서 Enter 키(keydown/keypress/keyup)를 눌러야만 제출되는 팝업
+var P = new URLSearchParams(location.search);
+var M = { shadow: P.get('shadow') === '1', iframe: P.get('iframe') === '1', eye: P.get('eye') === '1', typetext: P.get('typetext') === '1', remount: Number(P.get('remount') || 0), fade: Number(P.get('fade') || 0), enter: P.get('enter') === '1', fixed: P.get('fixed') === '1', lateopen: Number(P.get('lateopen') || 0) };
 var opened = false;
-function mkInput() { var x = makeReactInput(); x.name = 'msg-dialog-input'; x.setAttribute('autocomplete', 'new-password'); x.setAttribute('placeholder', 'Password'); return x; }
+// (Shadow DOM 안의 입력 이벤트가 composed 이면 문서 쪽 리스너에도 host 로 전달됩니다. 그 사실을 기록)
+document.addEventListener('input', function (e) { if (e.target && e.target.id === 'sh') { window.__t.composed = true; } });
+function mkInput() { var x = (M.shadow || M.iframe) ? makeVueInput() : makeReactInput(); x.name = 'msg-dialog-input'; x.setAttribute('autocomplete', 'new-password'); x.setAttribute('placeholder', 'Password'); return x; }
+// doc 로 요소를 만들어 parentEl 안에 팝업 하나를 그립니다.
+function buildDialog(doc, parentEl) {
+  function el(t, c) { var e = doc.createElement(t); if (c) { e.className = c; } return e; }
+  var sec = el('section', 'it-box it-dialog msg-dialog modal');
+  if (M.fade) { sec.style.opacity = '0'; sec.style.transition = 'opacity ' + M.fade + 'ms'; setTimeout(function () { sec.style.opacity = '1'; }, 30); }
+  var body = el('div', 'body'), header = el('header');
+  var close = el('button', 'js-close'); close.setAttribute('aria-label', 'Close'); wireDecoy(close);   // 닫기 (type 없음)
+  header.appendChild(close);
+  var content = el('div', 'content'), box = el('div', 'input-box');
+  var inp = mkInput(); inp.id = 'pw';
+  if (M.typetext) { inp.type = 'text'; }
+  if (M.fixed) { inp.style.position = 'fixed'; inp.style.top = '90px'; inp.style.left = '40px'; inp.style.width = '300px'; }
+  var eye = el('a', 'it-button js-toggle-pass'); eye.href = ''; eye.textContent = 'eye';
+  eye.addEventListener('click', function (e) {
+    e.preventDefault();
+    if (!window.__allowEye) { window.__t.wrong++; }       // 스크립트가 대신 눌렀다면 오작동으로 기록
+    if (M.eye) { inp.type = inp.type === 'password' ? 'text' : 'password'; window.__t.eye = (window.__t.eye || 0) + 1; }
+  });
+  box.appendChild(inp); box.appendChild(eye); content.appendChild(box);
+  var footer = el('footer');
+  var cancel = el('button', 'js-negative-btn'); cancel.type = 'button'; cancel.textContent = 'Cancel'; wireDecoy(cancel);
+  footer.appendChild(cancel);
+  if (M.enter) {
+    // OK 버튼 없음: Enter 키로만 제출. keydown/keypress/keyup 이 모두 도착했는지 기록합니다.
+    window.__t.keys = window.__t.keys || { keydown: 0, keypress: 0, keyup: 0, codes: [] };
+    ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+      inp.addEventListener(type, function (e) {
+        window.__t.keys[type]++;
+        if (type === 'keydown' && e.key === 'Enter') {
+          e.preventDefault(); window.__t.keys.codes.push([e.keyCode, e.which]);
+          window.__t.submits++;
+          var arr = JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); arr.push(inp.value); sessionStorage.setItem('__fx_submits', JSON.stringify(arr));
+          var okv = P.get('ok'); if (okv !== null && inp.value === okv) { inp.remove(); }
+        }
+      });
+    });
+  } else {
+    var ok = el('button', 'js-positive-btn'); ok.type = 'button'; ok.id = 'go'; ok.textContent = 'OK'; wireButton(ok);
+    footer.appendChild(ok);
+  }
+  body.appendChild(header); body.appendChild(content); body.appendChild(footer); sec.appendChild(body);
+  parentEl.appendChild(sec);
+  return content;
+}
+// 설정에 맞는 위치(일반 문서 / 열린 Shadow DOM / iframe)에 팝업을 그립니다.
+function mount() {
+  var app = document.getElementById('app');
+  app.textContent = '';
+  if (M.shadow) { var host = document.createElement('div'); host.id = 'sh'; app.appendChild(host); return buildDialog(document, host.attachShadow({ mode: 'open' })); }
+  if (M.iframe) {
+    var ifr = document.createElement('iframe'); ifr.setAttribute('srcdoc', '<!doctype html><html><body></body></html>'); ifr.style.cssText = 'width:440px;height:260px;border:0';
+    ifr.addEventListener('load', function () { buildDialog(ifr.contentDocument, ifr.contentDocument.body); });
+    app.appendChild(ifr); return null;
+  }
+  return buildDialog(document, app);
+}
 function openDialog() {
   if (opened) { return; } opened = true;
-  var sec = document.createElement('section'); sec.className = 'it-box it-dialog';
-  var body = document.createElement('div'); body.className = 'body';
-  var header = document.createElement('header');
-  var close = document.createElement('button'); close.className = 'js-close'; close.setAttribute('aria-label', 'Close'); wireDecoy(close);  // 닫기 (type 없음)
-  header.appendChild(close);
-  var content = document.createElement('div'); content.className = 'content';
-  var box = document.createElement('div'); box.className = 'input-box';
-  var inp = mkInput(); inp.id = 'pw';
-  var eye = document.createElement('a'); eye.className = 'it-button js-toggle-pass'; eye.href = ''; wireDecoy(eye);                          // 눈 모양
-  box.appendChild(inp); box.appendChild(eye); content.appendChild(box);
-  var footer = document.createElement('footer');
-  var cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'js-negative-btn'; cancel.textContent = 'Cancel'; wireDecoy(cancel);
-  var ok = document.createElement('button'); ok.type = 'button'; ok.id = 'go'; ok.className = 'js-positive-btn'; ok.textContent = 'OK'; wireButton(ok);
-  footer.appendChild(cancel); footer.appendChild(ok);
-  body.appendChild(header); body.appendChild(content); body.appendChild(footer); sec.appendChild(body);
-  document.getElementById('app').appendChild(sec);
-  startChurn(function () { var d = document.createElement('div'); d.appendChild(mkInput()); content.appendChild(d); });
+  var content = mount();
+  if (M.remount > 0) { var n = 0, id = setInterval(function () { mount(); if (++n >= M.remount) { clearInterval(id); } }, 250); }
+  startChurn(function () { var d = document.createElement('div'); d.appendChild(mkInput()); document.getElementById('app').appendChild(d); });
 }
 // 스크립트가 만든 가짜 클릭(isTrusted=false)으로 "Download all" 이 눌리면 오작동으로 기록
-document.getElementById('dl').addEventListener('click', function (e) { if (!e.isTrusted) { __t.wrong++; } openDialog(); });
+document.getElementById('dl').addEventListener('click', function (e) { if (!e.isTrusted) { __t.wrong++; } setTimeout(openDialog, M.lateopen); });
 if (!__params.manual) { setTimeout(openDialog, __params.delay); }
 </script></body></html>

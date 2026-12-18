@@ -50,7 +50,9 @@
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       window.__t.submits++;
-      var inp = document.getElementById('pw');
+      // 버튼이 속한 곳(일반 문서 / Shadow DOM / iframe 문서)에서 #pw 를 찾습니다.
+      var root = btn.getRootNode && btn.getRootNode();
+      var inp = root && root.getElementById ? root.getElementById('pw') : document.getElementById('pw');
       var v = inp ? inp.value : '';
       try { var arr = JSON.parse(sessionStorage.getItem('__fx_submits') || '[]'); arr.push(v); sessionStorage.setItem('__fx_submits', JSON.stringify(arr)); } catch (x) {}
       var ok = params.get('ok');

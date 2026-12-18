@@ -164,7 +164,7 @@ function runAudit(src, filePath, opts) {
   add('순차 입력: 제출 "전에" 진행 기록(sessionStorage) 저장', /writeSeqProgress\(i \+ 1\);[\s\S]{0,200}fillInput\(el, list\[i\]\.secret\)/.test(body) && /sessionStorage\.setItem\(seqKey\(\)/.test(body), '', '새로고침돼도 같은 번호를 반복하지 않는지 확인');
   const wait = (body.match(/const SEQ_WAIT_MS = (\d+)/) || [])[1];
   add('순차 입력 대기 시간 1.2~1.5초', Number(wait) >= 1200 && Number(wait) <= 1500, wait + 'ms', '제출 뒤 입력창이 사라졌는지 확인하기 전 기다리는 시간');
-  add('비밀번호 입력 호출 2곳뿐 (순차 입력 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 2, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
+  add('비밀번호 입력 호출 3곳뿐 (순차 입력 + 재마운트 보정 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 3, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
 
   // 7-9) 높이 통일: 입력칸과 [추가]/[저장] 버튼이 같은 --control-height + border-box 를 사용
   const cssRule = function (re) { return (body.split('\n').filter(function (l) { return re.test(l); })[0]) || ''; };
@@ -185,6 +185,16 @@ function runAudit(src, filePath, opts) {
   add('드래그 직후 클릭 무시', /DRAG_CLICK_BLOCK_MS/.test(body) && /Date\.now\(\) - lastDragEndAt < DRAG_CLICK_BLOCK_MS/.test(body), '', '끌어서 놓은 직후 비밀번호가 실수로 입력되지 않는지 확인');
   add('끌 때 전달하는 글자에 비밀번호 미포함', /setData\('text\/plain', 'autofill-item'\)/.test(body) && !/setData\([^)]*secret/.test(body), '', '다른 곳에 끌어다 놓아도 비밀번호가 새지 않는지 확인');
   add('grab/grabbing 커서 + 드래그 표시 스타일', /cursor: grab;/.test(body) && /\.item\.dragging \{ opacity: \.45; cursor: grabbing; \}/.test(body) && /\.item\.drop-before/.test(body) && /\.item\.drop-after/.test(body), '', '끌 수 있음/끄는 중/놓을 자리가 눈에 보이는지 확인');
+
+  // 7-12) 입력창 탐색 강화 (transfer.it 👁 type 변경, Shadow DOM, iframe, 가시성, Enter 폴백, 재마운트 대응)
+  const noComments = body.replace(/\/\/.*$/gm, '');
+  add('transfer.it: 입력창을 type 이 아닌 name 으로 우선 탐색', /'transfer\.it': \{\s*inputSelectors: \[\s*'input\[name="msg-dialog-input"\]'/.test(body), '', '눈 모양 아이콘으로 type 이 text 로 바뀌어도 입력창을 찾는지 확인');
+  add('입력창/버튼 선택자는 우선순위 목록(inputSelectors/submitSelectors)', !/inputSelector[^s]/.test(noComments) && !/submitSelector[^s]/.test(noComments) && /inputSelectors/.test(noComments) && /submitSelectors/.test(noComments), '', '앞에 있는 선택자부터 차례로 시도하는 구조인지 확인');
+  add('열린 Shadow DOM + 같은 출처 iframe 재귀 탐색', /function collectDeepRoots\(\)[\s\S]*?if \(el\.shadowRoot\) \{[\s\S]*?el\.contentDocument/.test(noComments), '', '사이트가 입력창을 Shadow DOM/iframe 안에 넣어도 찾는지 확인');
+  add('우리 패널(data-autofill-host)은 탐색·선택에서 제외', /hasAttribute\('data-autofill-host'\)/.test(noComments) && /!isOwnElement\(el\)/.test(noComments) && /function isOwnElement/.test(noComments), '', '우리 패널의 입력칸을 사이트 비밀번호 창으로 잘못 잡지 않는지 확인');
+  add('가시성: offsetParent 미사용, 스타일 + 실제 크기(width/height > 0)로 판별', !/offsetParent/.test(noComments) && /getComputedStyle\(node\)/.test(noComments) && /rect\.width > 0 && rect\.height > 0/.test(noComments) && /style\.opacity/.test(noComments), '', 'fixed 모달 안의 입력창도 보이는 것으로 정확히 판단하는지 확인');
+  add('Enter 키(keydown/keypress/keyup) + form 제출 폴백', /\['keydown', 'keypress', 'keyup'\]/.test(noComments) && /requestSubmit\(\)/.test(noComments) && /pressEnter\(input\)/.test(noComments), '', '확인 버튼을 못 찾아도 Enter 키로 제출을 시도하는지 확인');
+  add('재마운트 대응(resolveLiveInput) + 주기 재확인(pollTimer) + 직접 클릭 대기', /function resolveLiveInput/.test(noComments) && /const live = resolveLiveInput\(el, list\[i\]\.secret\);/.test(noComments) && /const live = resolveLiveInput\(el, secret\);/.test(noComments) && /pollTimer = setInterval\(scheduleScan, SCAN_POLL_MS\)/.test(noComments) && /const deadline = Date\.now\(\) \+ MANUAL_WAIT_MS;/.test(noComments), '', '창이 늦게 뜨거나 다시 그려져도 끊기지 않는지 확인');
 
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');

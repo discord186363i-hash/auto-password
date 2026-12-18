@@ -40,27 +40,35 @@
   const ALLOWED_HOSTS = ['kio.ac', 'transfer.it', 'workupload.com', 'mypikpak.com'];
 
   // 사이트마다 입력창/제출 버튼 생김새가 달라서, 확인된 구조를 사이트별로 적어 둡니다.
-  //  - inputSelector : 비밀번호 입력창을 찾는 CSS 선택자
-  //  - submitSelector: 제출 버튼을 찾는 CSS 선택자 ('' 이면 일반적인 버튼 규칙 사용)
-  //  - submitText    : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
+  //  - inputSelectors : 비밀번호 입력창을 찾는 CSS 선택자 목록 (앞에 있을수록 우선순위가 높음)
+  //  - submitSelectors: 제출 버튼을 찾는 CSS 선택자 목록 (비어 있으면 일반적인 버튼 규칙 사용)
+  //  - submitText     : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
   //  - allowNewPassword: true 면 autocomplete="new-password" 입력창도 허용 (이 사이트 비밀번호 창이 그렇게 만들어져 있을 때만)
-  //  - watchLimitMs  : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
+  //  - watchLimitMs   : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
   const SITE_RULES = {
-    'kio.ac': { inputSelector: 'input[type="password"]', submitSelector: 'button[data-submit="true"]', submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
-    // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(msg-dialog-input)과 확인(OK) 버튼.
+    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
+    // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(name="msg-dialog-input")과 확인(OK) 버튼.
+    // ⚠ 팝업의 눈 모양(비밀번호 보기) 아이콘을 누르면 입력창이 type="password" → type="text" 로 바뀌므로, type 이 아니라 name 으로 먼저 찾습니다.
     // 업로드 화면에 숨어 있는 "Set password" 입력창은 이름이 달라서 일부러 제외됩니다.
     'transfer.it': {
-      inputSelector: 'input[type="password"][name="msg-dialog-input"]',
-      submitSelector: 'button.js-positive-btn',
+      inputSelectors: [
+        'input[name="msg-dialog-input"]',
+        '.msg-dialog input[type="password"]',
+        '.msg-dialog input[type="text"][placeholder*="assword" i]'
+      ],
+      submitSelectors: [
+        'button.js-positive-btn',
+        '.msg-dialog footer button:not(.js-negative-btn):not(.js-close)'
+      ],
       submitText: [],
       allowNewPassword: true,
       watchLimitMs: 600000
     },
-    'workupload.com': { inputSelector: 'input[type="password"]', submitSelector: 'button[type="submit"]', submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
+    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
     // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
     'mypikpak.com': {
-      inputSelector: 'input[type="password"], input[type="text"][placeholder*="password" i]',
-      submitSelector: '',
+      inputSelectors: ['input[type="password"]', 'input[type="text"][placeholder*="password" i]'],
+      submitSelectors: [],
       submitText: ['View File(s)'],
       allowNewPassword: false,
       watchLimitMs: 60000
@@ -79,6 +87,10 @@
 
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
   const SUBMIT_DELAY_MS = 300;           // 입력 후 제출 버튼을 누르기 전 기다리는 시간(0.3초)
+  const SCAN_POLL_MS = 700;              // 입력창을 기다리는 동안 이 간격(0.7초)으로도 다시 확인 (Shadow DOM/iframe 안의 변화는 감시자가 못 보므로)
+  const DEEP_THROTTLE_MS = 300;          // 열린 Shadow DOM/iframe 까지 훑는 탐색은 자동 감시 중 이 간격(0.3초)에 한 번만
+  const MANUAL_WAIT_MS = 4000;           // 직접 클릭했는데 입력창이 아직 없으면 이 시간(4초)까지 기다리며 다시 찾음 (transfer.it 팝업은 클릭 후 1~2초 뒤에 뜸)
+  const MANUAL_POLL_MS = 150;            // 기다리는 동안 다시 찾는 간격
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
   const SEQ_KEY_PREFIX = 'autofill_seq:'; // 순차 자동 입력 진행 상황을 기록하는 sessionStorage 이름표 (뒤에 현재 주소가 붙음)
   const SEQ_WAIT_MS = 1400;              // 한 번 입력·제출한 뒤 결과를 기다리는 시간(1.4초) — 입력창이 사라졌는지 확인
@@ -108,6 +120,9 @@
   let autoDone = false;       // true 면 "자동 입력 감시"는 이번 라운드에서 끝났다는 뜻 (1회 실행 안전장치)
   let observer = null;        // 화면 변화를 지켜보는 감시자(MutationObserver)
   let scanTimer = null;       // 너무 자주 검사하지 않도록 쓰는 타이머
+  let pollTimer = null;       // 입력창을 기다리는 동안 주기적으로 다시 확인하는 타이머
+  let deepRootsCache = [];    // 마지막으로 찾은 "열린 Shadow DOM / 동일 출처 iframe" 목록
+  let deepScanAt = 0;         // 그 목록을 만든 시각
   let watchTimer = null;      // 감시 제한 시간 타이머
   let manualBusy = false;     // 선택 입력 처리 중이면 true (연타로 두 번 실행되는 것을 막음)
   let seqToken = 0;           // 순차 자동 입력의 "현재 번호표". 바뀌면 진행 중이던 순차 입력은 즉시 중단됨
@@ -304,11 +319,25 @@
   // ===== 6. 입력창 찾기 =====
 
   // 입력창이 실제로 화면에 보이는지 확인합니다. (숨겨진 가짜 입력창 제외)
+  // offsetParent 에 의존하지 않고, 계산된 스타일(display/visibility/opacity)과 실제 크기(width·height > 0)로 판단합니다.
+  // (position: fixed 모달 안의 입력창도 정확히 "보임"으로 판단하고, 다른 문서(iframe) 안의 요소도 그 문서의 기준으로 판단)
   function isVisible(el) {
     if (!el.isConnected) { return false; }
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') { return false; }
-    return el.getClientRects().length > 0;
+    const win = el.ownerDocument.defaultView || window;
+    // 입력창 자신부터 위쪽 조상(최대 12단계)까지 숨김 스타일이 있는지 확인합니다. (Shadow DOM 경계는 host 로 넘어감)
+    let node = el;
+    for (let depth = 0; node && depth < 12; depth++) {
+      if (node.nodeType === 11) { node = node.host; continue; }
+      if (node.nodeType !== 1) { break; }
+      const style = win.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') { return false; }
+      if (parseFloat(style.opacity) === 0) { return false; }
+      node = node.parentNode;
+    }
+    // 실제로 화면에서 차지하는 크기가 있어야 보이는 것입니다.
+    // (getBoundingClientRect: 화면에서의 실제 위치와 크기)
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
 
   // "계정 로그인/회원가입 폼"처럼 보이는지 확인합니다.
@@ -326,48 +355,120 @@
     return false;
   }
 
-  // 입력창이 지금 사용 가능한 상태인지 확인합니다. (비활성/읽기전용/로그인 폼 제외)
-  function isUsable(el) {
-    return !el.disabled && !el.readOnly && isVisible(el) && !looksLikeAccountForm(el);
+  // 이 요소가 "우리 패널(🔑)" 안쪽 요소인지 확인합니다. 우리 패널의 입력칸을 사이트 비밀번호 창으로 착각하지 않기 위한 장치입니다.
+  function isOwnElement(el) {
+    // 요소가 속한 "뿌리"를 확인합니다. Shadow DOM 안이면 그 Shadow DOM 을 가진 host 요소가 있습니다.
+    const root = el.getRootNode ? el.getRootNode() : null;
+    return !!(root && root.host && root.host.hasAttribute && root.host.hasAttribute('data-autofill-host'));
   }
 
-  // 페이지에서 사용 가능한 첫 번째 비밀번호 입력창을 찾습니다. 없으면 null.
-  function findPasswordInput() {
-    // 사이트 규칙의 선택자에 맞는 모든 입력창을 모은 뒤, 사용 가능한 첫 번째만 고릅니다.
-    // (document.querySelectorAll 은 우리 패널 안쪽은 보지 못하므로 패널의 칸을 잘못 고를 일이 없습니다)
-    const list = document.querySelectorAll(currentRule().inputSelector);
+  // 입력창이 지금 사용 가능한 상태인지 확인합니다. (우리 패널/비활성/읽기전용/로그인 폼 제외)
+  function isUsable(el) {
+    return !isOwnElement(el) && !el.disabled && !el.readOnly && isVisible(el) && !looksLikeAccountForm(el);
+  }
+
+  // 후보 목록에서 사용 가능한 첫 번째 입력창을 고릅니다. 없으면 null.
+  function firstUsable(list) {
     for (let i = 0; i < list.length; i++) {
       if (isUsable(list[i])) { return list[i]; }
     }
     return null;
   }
 
+  // 웹페이지 안의 "열린 Shadow DOM"과 "같은 출처 iframe" 문서를 재귀적으로 모읍니다. (최대 6단계)
+  // 우리 패널(data-autofill-host)은 제외합니다. 다른 출처 iframe 은 브라우저 보안상 읽을 수 없어 건너뜁니다.
+  function collectDeepRoots() {
+    // roots: 찾아낸 Shadow DOM/iframe 문서 목록, stack: 아직 안쪽을 훑지 않은 곳
+    const roots = [];
+    const stack = [document];
+    // 무한 반복을 막는 안전장치: 최대 200개 문서/Shadow DOM 까지만 훑습니다.
+    let guard = 0;
+    while (stack.length > 0 && guard++ < 200) {
+      const root = stack.pop();
+      // 이 문서/Shadow DOM 안의 모든 요소를 훑으며, 안쪽에 또 다른 Shadow DOM 이나 iframe 이 있는지 봅니다.
+      const all = root.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        // 우리 패널은 탐색하지 않습니다.
+        // (패널의 입력칸을 사이트 비밀번호 창으로 착각하는 일을 막습니다)
+        if (el.hasAttribute('data-autofill-host')) { continue; }
+        if (el.shadowRoot) {
+          roots.push(el.shadowRoot);
+          stack.push(el.shadowRoot);
+        } else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+          try {
+            const doc = el.contentDocument;
+            if (doc && doc.documentElement) { roots.push(doc); stack.push(doc); }
+          } catch (e) {
+            // 다른 출처 iframe 은 접근할 수 없으므로 건너뜁니다.
+          }
+        }
+      }
+    }
+    return roots;
+  }
+
+  // 페이지에서 사용 가능한 첫 번째 비밀번호 입력창을 찾습니다. 없으면 null.
+  // 1) 일반 문서에서 선택자 우선순위대로 찾고, 2) 없으면 열린 Shadow DOM / 같은 출처 iframe 안까지 찾습니다.
+  // force 가 true 면(직접 클릭 등) 항상 새로 훑고, 아니면 자동 감시 중 너무 자주 훑지 않도록 잠시 전 결과를 재사용합니다.
+  function findPasswordInput(force) {
+    // 이 사이트의 입력창 선택자 목록(우선순위 순서)을 가져옵니다.
+    const selectors = currentRule().inputSelectors;
+    // (자주 있는 경우를 빨리 처리하기 위해, 먼저 가장 싼 방법부터 시도합니다)
+    // 1) 빠른 경로: 일반 문서 (우리 패널의 Shadow DOM 안쪽은 document.querySelectorAll 로 보이지 않음)
+    for (let i = 0; i < selectors.length; i++) {
+      const hit = firstUsable(document.querySelectorAll(selectors[i]));
+      if (hit) { return hit; }
+    }
+    // 2) 깊은 탐색: 열린 Shadow DOM / 같은 출처 iframe
+    // 직전 탐색 이후 시간이 충분히 지났을 때만(또는 강제일 때) 다시 훑습니다.
+    const now = Date.now();
+    if (force || now - deepScanAt >= DEEP_THROTTLE_MS) {
+      deepRootsCache = collectDeepRoots();
+      deepScanAt = now;
+    }
+    for (let i = 0; i < selectors.length; i++) {
+      for (let j = 0; j < deepRootsCache.length; j++) {
+        const hit = firstUsable(deepRootsCache[j].querySelectorAll(selectors[i]));
+        if (hit) { return hit; }
+      }
+    }
+    return null;
+  }
+
+  // 요소의 "바깥 요소"를 돌려줍니다. Shadow DOM 의 맨 위에서는 그 Shadow DOM 을 가진 요소(host)로 넘어갑니다.
+  function parentOf(node) {
+    if (node.parentElement) { return node.parentElement; }
+    const root = node.getRootNode ? node.getRootNode() : null;
+    return root && root.host ? root.host : null;
+  }
+
   // 비밀번호 입력창 근처의 "제출 버튼"을 찾습니다. 못 찾으면 null.
-  // 사이트별 규칙(선택자/버튼 글자)이 있으면 그것만 사용해서, 닫기 버튼 같은 엉뚱한 버튼을 누르지 않게 합니다.
+  // 사이트별 규칙(선택자 목록/버튼 글자)이 있으면 그것만 사용해서, 닫기 버튼 같은 엉뚱한 버튼을 누르지 않게 합니다.
   function findSubmitButton(input) {
     // 이 사이트에 맞는 규칙을 가져옵니다.
     const rule = currentRule();
     // 사이트별 전용 규칙이 있는지 여부 (있으면 더 엄격하게 찾음)
-    const hasSpecificRule = !!rule.submitSelector || rule.submitText.length > 0;
-    const genericSelector = 'button[type="submit"], input[type="submit"], button:not([type]), [role="button"]';
-    const selector = rule.submitSelector || genericSelector;
-    // 입력창이 <form> 안에 있으면 그 form 안에서만, 아니면 부모 방향으로 올라가며(규칙이 있으면 최대 8단계, 없으면 5단계) 찾습니다.
+    const hasSpecificRule = rule.submitSelectors.length > 0 || rule.submitText.length > 0;
+    const genericSelectors = ['button[type="submit"], input[type="submit"], button:not([type]), [role="button"]'];
+    const selectors = rule.submitSelectors.length > 0 ? rule.submitSelectors : genericSelectors;
+    // 입력창이 <form> 안에 있으면 그 form 안에서만, 아니면 바깥 방향으로 올라가며(규칙이 있으면 최대 8단계, 없으면 5단계) 찾습니다.
     const maxDepth = hasSpecificRule ? 8 : 5;
-    // 시작 위치: form 이 있으면 form, 없으면 입력창의 바로 윗 칸
-    let node = input.form ? input.form : input.parentElement;
+    // 시작 위치: form 이 있으면 form, 없으면 입력창의 바로 바깥 칸
+    let node = input.form ? input.form : parentOf(input);
     for (let depth = 0; node && depth < maxDepth; depth++) {
       // 현재 영역에서 버튼을 찾아보고, 찾으면 바로 돌려줍니다.
-      const found = pickButton(node, selector, rule.submitText, hasSpecificRule && !rule.submitSelector);
+      const found = pickButton(node, selectors, rule.submitText, hasSpecificRule && rule.submitSelectors.length === 0);
       if (found) { return found; }
       if (input.form) { break; }
-      node = node.parentElement;
+      node = parentOf(node);
     }
     return null;
   }
 
   // 한 영역(scope) 안에서 버튼 하나를 고릅니다.
-  // 글자 목록(texts)이 있으면 그 글자를 가진 버튼을 찾고, 없으면 선택자(selector)에 맞는 첫 버튼을 고릅니다.
-  function pickButton(scope, selector, texts, textOnly) {
+  // 글자 목록(texts)이 있으면 그 글자를 가진 버튼을 찾고, 없으면 선택자 목록(selectors)을 앞에서부터 차례로 시도합니다.
+  function pickButton(scope, selectors, texts, textOnly) {
     if (texts.length > 0) {
       // 눌릴 수 있는 모든 버튼 후보를 모읍니다.
       const all = scope.querySelectorAll('button, [role="button"], input[type="submit"]');
@@ -380,41 +481,93 @@
       // 글자로만 찾기로 한 사이트에서 못 찾았다면, 엉뚱한 버튼을 누르지 않도록 포기합니다.
       if (textOnly) { return null; }
     }
-    return scope.querySelector(selector);
+    // 선택자는 앞에 있는 것이 우선순위가 높습니다.
+    for (let k = 0; k < selectors.length; k++) {
+      const found = scope.querySelector(selectors[k]);
+      if (found && !isOwnElement(found)) { return found; }
+    }
+    return null;
   }
 
   // ===== 7. 값 입력 / 제출 =====
 
   // React/Vue 같은 프레임워크도 값이 바뀐 걸 알아채도록 "원래 방식(native setter)"으로 값을 넣고
-  // input / change 이벤트를 직접 발생시킵니다.
+  // input / change 이벤트를 직접 발생시킵니다. (iframe 안의 입력창이면 그 iframe 의 기능을 사용)
   function fillInput(el, value) {
+    // 이 입력창이 속한 창(window)을 기준으로 합니다. (같은 출처 iframe 안의 입력창도 올바르게 처리)
+    const win = el.ownerDocument.defaultView || window;
     // 일반적인 el.value = '...' 방식은 React 가 "값이 안 바뀌었다"고 착각할 수 있어서,
     // 브라우저가 원래 가진 value 입력 기능(native setter)을 직접 꺼내 씁니다.
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    const nativeSetter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set;
     el.focus();                   // 사용자가 클릭한 것처럼 입력창을 선택
     nativeSetter.call(el, value); // 값 입력
-    // 아래 두 이벤트가 "값이 바뀌었어요!" 라는 신호입니다. (거품처럼 위로 전달되게 bubbles: true)
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    // 아래 두 이벤트가 "값이 바뀌었어요!" 라는 신호입니다. (bubbles/composed: Shadow DOM 경계 밖까지 전달되게)
+    el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new win.Event('change', { bubbles: true, composed: true }));
+  }
+
+  // 입력창에서 Enter 키를 누른 것처럼 keydown / keypress / keyup 이벤트를 보냅니다. (확인 버튼을 못 찾을 때의 대비책)
+  // keydown 이 "처리됨(preventDefault)" 이면 true 를 돌려줍니다. (사이트가 Enter 로 직접 제출을 처리했다는 뜻)
+  function pressEnter(input) {
+    const win = input.ownerDocument.defaultView || window;
+    let handled = false;
+    // 세 이벤트를 순서대로 보냅니다. (사이트에 따라 셋 중 하나만 들어도 되므로 모두 보냄)
+    ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+      // 진짜 키보드 입력과 비슷한 이벤트를 만듭니다.
+      const ev = new win.KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, composed: true });
+      // 일부 사이트는 옛 방식의 keyCode/which 값을 읽으므로 13(Enter)으로 맞춰 줍니다.
+      try {
+        Object.defineProperty(ev, 'keyCode', { get: function () { return 13; } });
+        Object.defineProperty(ev, 'which', { get: function () { return 13; } });
+      } catch (e) {
+        // 값을 바꿀 수 없는 브라우저면 그대로 보냅니다.
+      }
+      input.dispatchEvent(ev);
+      if (type === 'keydown' && ev.defaultPrevented) { handled = true; }
+    });
+    return handled;
+  }
+
+  // 입력해 둔 입력창이 그 사이 사라졌다면(사이트가 창을 다시 그림 = 재마운트) 새로 생긴 입력창을 찾아 같은 값을 다시 넣습니다.
+  // 새 입력창이 없으면 null (창이 닫혔거나 성공했다는 뜻)
+  function resolveLiveInput(el, value) {
+    if (el.isConnected) { return el; }
+    // 새 입력창을 찾아서 같은 값을 다시 넣습니다.
+    const again = findPasswordInput(true);
+    if (!again) { return null; }
+    fillInput(again, value);
+    return again;
   }
 
   // 제출 버튼을 누릅니다. 버튼이 아직 비활성이면 잠시 후 다시 확인합니다. (최대 5번)
+  // 버튼을 못 찾으면 Enter 키 이벤트와 form 제출을 대신 시도합니다.
   // onDone(true/false) 를 주면 "제출했는지" 결과를 알려 줍니다. (순차 자동 입력이 다음 단계로 넘어갈 때 사용)
   function trySubmit(input, attempt, onDone) {
     // 결과를 알려 주는 도우미 (콜백이 있을 때만 호출)
     const report = function (ok) { if (onDone) { onDone(ok); } };
+    // 제출하기 전에 입력창이 사라졌다면(창이 닫힘/다시 그려짐) 제출하지 않고 결과만 알립니다.
     if (!input.isConnected) {
       log('입력창이 사라져서 제출을 건너뜁니다.');
       report(false);
       return;
     }
     const button = findSubmitButton(input);
-    // 버튼을 못 찾은 경우
+    // 버튼을 못 찾은 경우: Enter 키 → (사이트가 처리하지 않았고 form 이 있으면) form 제출 순서로 시도합니다.
     if (!button) {
-      // 버튼이 없으면 form 자체 제출을 시도합니다.
-      if (input.form && typeof input.form.requestSubmit === 'function') {
-        input.form.requestSubmit();
-        log('제출 버튼이 없어 form 제출을 실행했습니다.');
+      const handled = pressEnter(input);
+      // 제출을 시도했는지 기록합니다.
+      let submitted = handled;
+      if (!handled && input.form && typeof input.form.requestSubmit === 'function') {
+        try {
+          input.form.requestSubmit();
+          submitted = true;
+        } catch (e) {
+          submitted = false;
+        }
+      }
+      // 어떤 방법으로든 제출을 시도했으면 성공으로 알립니다.
+      if (submitted) {
+        log('제출 버튼을 못 찾아 Enter 키/form 제출로 시도했습니다.');
         report(true);
       } else {
         log('제출 버튼을 찾지 못했습니다. 직접 눌러 주세요.');
@@ -448,6 +601,7 @@
     if (observer) { observer.disconnect(); observer = null; }
     if (scanTimer !== null) { clearTimeout(scanTimer); scanTimer = null; }
     if (watchTimer !== null) { clearTimeout(watchTimer); watchTimer = null; }
+    if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
   }
 
   // 진행 중인 순차 자동 입력을 즉시 중단시킵니다. (번호표를 바꿔서, 남아 있던 예약 동작이 모두 무효가 됨)
@@ -473,7 +627,7 @@
     // i 번째(0부터) 비밀번호를 입력하고 제출한 뒤, 결과를 기다립니다.
     function attempt(i) {
       if (token !== seqToken) { return; }
-      const el = findPasswordInput();
+      const el = findPasswordInput(true);
       // 입력창이 없으면(이미 성공했거나 창이 닫힘) 더 할 일이 없습니다.
       if (!el) {
         log('비밀번호 입력창이 없어 순차 입력을 멈춥니다.');
@@ -485,7 +639,13 @@
       setStatus('자동 입력 ' + (i + 1) + '/' + total + '번째를 입력했어요.');
       setTimeout(function () {
         if (token !== seqToken) { return; }
-        trySubmit(el, 1, function (submitted) {
+        // 그 사이 사이트가 창을 다시 그렸다면(재마운트) 새 입력창에 같은 값을 다시 넣고 이어갑니다.
+        const live = resolveLiveInput(el, list[i].secret);
+        if (!live) {
+          log('입력창이 사라져 순차 입력을 멈춥니다.');
+          return;
+        }
+        trySubmit(live, 1, function (submitted) {
           if (token !== seqToken) { return; }
           // 제출하지 못했다면 다음 번호로 넘어가지 않고 멈춥니다.
           if (!submitted) { log('제출하지 못해 순차 입력을 멈춥니다.'); return; }
@@ -498,7 +658,7 @@
     // 기다린 뒤: 입력창이 사라졌으면 성공으로 보고 중단, 남아 있으면 다음 번호로 진행합니다.
     function afterWait(i) {
       if (token !== seqToken) { return; }
-      if (findPasswordInput() === null) {
+      if (findPasswordInput(true) === null) {
         log('입력창이 사라져 성공으로 보고 멈춥니다.');
         setStatus('성공한 것 같아요. 자동 입력을 멈췄어요.');
         return;
@@ -555,7 +715,7 @@
   // 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.
   function scanAndHandle() {
     if (autoDone) { return; }
-    const target = findPasswordInput();
+    const target = findPasswordInput(false);
     if (target) { handleAutoTarget(target); }
   }
 
@@ -587,8 +747,12 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['type', 'style', 'class', 'hidden', 'disabled', 'readonly']
+      attributeFilter: ['type', 'name', 'placeholder', 'style', 'class', 'hidden', 'disabled', 'readonly']
     });
+    // 감시자는 열린 Shadow DOM / iframe 안쪽의 변화를 보지 못하므로, 같은 일을 주기적으로도 다시 확인합니다.
+    // (모달이 늦게 뜨거나 다시 그려져도 놓치지 않게 하는 안전망)
+    pollTimer = setInterval(scheduleScan, SCAN_POLL_MS);
+    // (pollTimer 는 stopWatching 에서 함께 정리되므로 계속 남아 있지 않습니다)
     // 사이트별 제한 시간(기본 60초)이 지나도 입력창이 안 나오면 감시를 그만둡니다. (무한 감시 방지)
     watchTimer = setTimeout(function () {
       if (!autoDone) {
@@ -619,33 +783,46 @@
   // ===== 9. 선택 입력 (구역 B) =====
 
   // 사용자가 목록의 버튼을 눌렀을 때: 그 비밀번호를 지금 입력창에 즉시 넣고 확인 버튼까지 누릅니다.
+  // 입력창이 아직 안 보이면 잠깐(4초) 기다리며 다시 찾습니다. (창이 늦게 뜨거나 다시 그려지는 사이트 대비)
   function applySelected(secret, label) {
     // 이미 처리 중이면(연타) 무시합니다. → 한 번 눌러도 입력·제출은 딱 1번만 실행됩니다.
     if (manualBusy) { return; }
-    // 이 순간 입력창을 새로 찾습니다.
-    const el = findPasswordInput();
-    // 입력창이 아직 없으면 안내만 하고 아무것도 하지 않습니다.
-    if (!el) {
+    manualBusy = true;
+    const deadline = Date.now() + MANUAL_WAIT_MS;
+    // 입력창을 찾아보고, 없으면 마감 시간까지 조금씩 기다리며 다시 찾습니다.
+    // (look 은 스스로를 다시 예약하는 작은 반복 함수입니다)
+    (function look() {
+      const el = findPasswordInput(true);
+      if (el) { performManual(el, secret, label); return; }
+      if (Date.now() < deadline) { setTimeout(look, MANUAL_POLL_MS); return; }
+      // 끝까지 못 찾았으면 안내만 하고 아무것도 하지 않습니다.
+      manualBusy = false;
       setStatus('비밀번호 입력창을 찾지 못했어요. 비밀번호 창을 먼저 띄워 주세요.');
       log('선택 입력: 비밀번호 입력창을 찾지 못했습니다.');
-      return;
-    }
-    // 테스트 모드: 초록 테두리만 표시합니다.
+    })();
+  }
+
+  // 찾아낸 입력창(el)에 사용자가 고른 비밀번호를 넣고 확인 버튼을 누릅니다. (테스트 모드면 초록 테두리만)
+  function performManual(el, secret, label) {
+    // 테스트 모드: 초록 테두리만 표시하고, 연타 방지 표시는 바로 풀어 줍니다.
     if (isDryRun()) {
+      manualBusy = false;
       highlightInput(el);
       log('[테스트 모드] 선택 입력: 입력과 제출은 하지 않았습니다.');
       setStatus('테스트 모드라서 초록 테두리만 표시했어요. (입력/제출 안 함)');
       return;
     }
-    // 여기서부터 진짜 입력입니다. 연타 방지 표시를 켭니다.
-    manualBusy = true;
     // 사용자가 직접 골랐으니 자동 입력 감시와 순차 입력은 멈춥니다. (둘이 동시에 입력하는 일 방지)
     stopWatching();
     cancelSequence();
     fillInput(el, secret);        // 선택한 비밀번호 입력 (값은 로그에 남기지 않음)
     log('선택 입력을 완료했습니다: ' + describeElement(el));
     setStatus('"' + label + '" 입력 완료. 확인 버튼을 누르는 중...');
-    setTimeout(function () { trySubmit(el, 1); }, SUBMIT_DELAY_MS);
+    setTimeout(function () {
+      // 그 사이 창이 다시 그려졌다면 새 입력창에 다시 넣고 제출합니다.
+      const live = resolveLiveInput(el, secret);
+      if (live) { trySubmit(live, 1); } else { log('입력창이 사라져 제출을 건너뜁니다.'); }
+    }, SUBMIT_DELAY_MS);
     // 제출 재시도가 끝날 즈음 다시 누를 수 있게 풀어 줍니다.
     setTimeout(function () { manualBusy = false; }, SUBMIT_DELAY_MS * (SUBMIT_MAX_TRIES + 2));
   }
