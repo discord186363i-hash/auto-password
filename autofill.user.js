@@ -37,15 +37,27 @@
   //  - inputSelector : 비밀번호 입력창을 찾는 CSS 선택자
   //  - submitSelector: 제출 버튼을 찾는 CSS 선택자 ('' 이면 일반적인 버튼 규칙 사용)
   //  - submitText    : 버튼 글자로 찾을 때 쓰는 글자 목록 (비어 있으면 사용 안 함)
+  //  - allowNewPassword: true 면 autocomplete="new-password" 입력창도 허용 (이 사이트 비밀번호 창이 그렇게 만들어져 있을 때만)
+  //  - watchLimitMs  : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
   const SITE_RULES = {
-    'kio.ac': { inputSelector: 'input[type="password"]', submitSelector: 'button[data-submit="true"]', submitText: [] },
-    'transfer.it': { inputSelector: 'input[type="password"]', submitSelector: '', submitText: [] },
-    'workupload.com': { inputSelector: 'input[type="password"]', submitSelector: 'button[type="submit"]', submitText: [] },
+    'kio.ac': { inputSelector: 'input[type="password"]', submitSelector: 'button[data-submit="true"]', submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
+    // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(msg-dialog-input)과 확인(OK) 버튼.
+    // 업로드 화면에 숨어 있는 "Set password" 입력창은 이름이 달라서 일부러 제외됩니다.
+    'transfer.it': {
+      inputSelector: 'input[type="password"][name="msg-dialog-input"]',
+      submitSelector: 'button.js-positive-btn',
+      submitText: [],
+      allowNewPassword: true,
+      watchLimitMs: 600000
+    },
+    'workupload.com': { inputSelector: 'input[type="password"]', submitSelector: 'button[type="submit"]', submitText: [], allowNewPassword: false, watchLimitMs: 60000 },
     // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
     'mypikpak.com': {
       inputSelector: 'input[type="password"], input[type="text"][placeholder*="password" i]',
       submitSelector: '',
-      submitText: ['View File(s)']
+      submitText: ['View File(s)'],
+      allowNewPassword: false,
+      watchLimitMs: 60000
     }
   };
 
@@ -56,7 +68,6 @@
   const LOG_PREFIX = '[자동입력]';       // 콘솔 로그 맨 앞에 붙는 말머리
   const SUBMIT_DELAY_MS = 300;           // 입력 후 제출 버튼을 누르기 전 기다리는 시간(0.3초)
   const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
-  const WATCH_LIMIT_MS = 60000;          // 입력창을 기다리는 최대 시간(60초). 넘으면 감시 종료
   const RETRY_GUARD_MS = 30000;          // 같은 주소에서 30초 안에 다시 자동 입력하지 않음
   const GUARD_KEY_PREFIX = 'autofill_guard:'; // 새로고침 반복 입력 방지용 표시 이름
 
@@ -189,7 +200,8 @@
   // (같은 폼 안에 이메일/아이디 입력칸이 보이거나, 새 비밀번호 입력칸이면 로그인·가입 폼으로 판단)
   function looksLikeAccountForm(el) {
     const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
-    if (auto.indexOf('new-password') !== -1) { return true; }
+    // (사이트 규칙에서 허용한 경우는 예외로 통과)
+    if (auto.indexOf('new-password') !== -1 && !currentRule().allowNewPassword) { return true; }
     if (!el.form) { return false; }
     const others = el.form.querySelectorAll('input[type="email"], input[type="text"], input[type="tel"], input:not([type])');
     for (let i = 0; i < others.length; i++) {
@@ -374,13 +386,13 @@
       attributes: true,
       attributeFilter: ['type', 'style', 'class', 'hidden', 'disabled', 'readonly']
     });
-    // 60초가 지나도 입력창이 안 나오면 감시를 그만둡니다. (무한 감시 방지)
+    // 사이트별 제한 시간(기본 60초)이 지나도 입력창이 안 나오면 감시를 그만둡니다. (무한 감시 방지)
     watchTimer = setTimeout(function () {
       if (!finished) {
         finish();
         log('입력창이 나타나지 않아 감시를 종료했습니다.');
       }
-    }, WATCH_LIMIT_MS);
+    }, currentRule().watchLimitMs);
   }
 
   start();

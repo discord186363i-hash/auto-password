@@ -242,6 +242,26 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assertClean(r); await r.ctx.close();
   });
 
+  // 추가) transfer.it: 사용자가 "Download all" 을 누른 뒤에 뜨는 팝업 (스크립트가 대신 누르면 안 됨)
+  await test('(추가) transfer.it: 사용자가 Download all 을 누른 뒤 뜨는 팝업에 입력·OK 1회', async function () {
+    const r = await openPage(browser, { store: normalFor('transfer.it') });
+    await r.goto(url('transfer.it', 'transfer', 'manual=1'));
+    await r.page.waitForSelector('#dl');
+    await sleep(2000);
+    eq(await r.page.$('#pw'), null, '사용자가 누르기 전에 팝업이 열림(스크립트가 대신 눌렀을 가능성)');
+    eq((await t(r)).wrong, 0, '스크립트가 Download all 을 눌렀음');
+    eq(await r.page.$eval('#it-set-link-password', function (e) { return e.value; }), '', '숨은 Set password 칸에 값이 입력됨');
+    await r.page.click('#dl'); // 사용자가 직접 클릭
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+    await sleep(1500);
+    const st = await t(r);
+    eq(await val(r), DUMMY, '팝업 입력창에 값이 안 들어감');
+    eq(st.submits, 1, '제출 횟수가 1이 아님');
+    eq(st.wrong, 0, '취소/닫기/눈 버튼 등 잘못된 버튼이 눌림');
+    eq(await r.page.$eval('#it-set-link-password', function (e) { return e.value; }), '', '숨은 Set password 칸에 값이 입력됨');
+    assertClean(r); await r.ctx.close();
+  });
+
   // 추가) 계정 로그인/회원가입 폼에는 절대 입력하지 않음
   for (const fx of ['login', 'signup']) {
     await test('(추가) 계정 ' + fx + ' 폼에는 입력/제출/표시 안 함 (일반 모드 + 테스트 모드)', async function () {

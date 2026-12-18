@@ -5,7 +5,8 @@
   window.__params = {
     delay: Number(params.get('delay') || 0),
     churn: params.get('churn') === '1',
-    nobtn: params.get('nobtn') === '1'
+    nobtn: params.get('nobtn') === '1',
+    manual: params.get('manual') === '1'
   };
   // 페이지가 받은 이벤트/제출 횟수를 기록하는 장부
   window.__t = { input: 0, change: 0, accepted: null, submits: 0, wrong: 0 };
