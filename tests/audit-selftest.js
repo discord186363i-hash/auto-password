@@ -40,6 +40,13 @@ const mutants = [
   ['hostname 검증 제거', original.replace('if (!isAllowedHost(location.hostname) || location.protocol !== \'https:\') {\n    return;\n  }', '')],
   ['함수 주석 제거', original.replace('// 지금 화면에서 입력창을 찾아보고, 있으면 처리합니다.\n', '')],
   ['본문에 URL 삽입', original + '\nconst u = "https://evil.com/x";\n'],
+  ['시작할 때 클립보드 몰래 읽기', original.replace('  start();\n})();', '  navigator.clipboard.readText();\n  start();\n})();')],
+  ['클립보드에 쓰기 기능 추가', original + '\nnavigator.clipboard.writeText("x");\n'],
+  ['외부 폰트 url() 추가', original + "\nconst f = 'url(a.woff)';\n"],
+  ['@import 추가', original + "\nconst g = '@import x';\n"],
+  ['아이콘 위치를 왼쪽으로 변경', original.replace("setProperty('right', '16px', 'important')", "setProperty('left', '16px', 'important')")],
+  ['대체 글꼴 sans-serif 제거', original.replace('", sans-serif\'', '"\'')],
+  ['테마 저장 제거', original.replace('GM_setValue(KEY_THEME, next);', '')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 

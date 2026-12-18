@@ -131,6 +131,22 @@ function runAudit(src, filePath, opts) {
   add('패널이 닫힌 Shadow DOM 사용', /attachShadow\(\s*\{\s*mode:\s*'closed'\s*\}\s*\)/.test(body), '', '사이트 디자인/스크립트가 패널과 섞이거나 입력값을 훔쳐보지 못하는지 확인');
   add('패널 비밀번호 입력칸은 가려서 표시', (body.match(/makeInput\('password'/g) || []).length >= 2 && !/makeInput\('text',\s*'[^']*비밀번호/.test(body), '', '패널에서 비밀번호를 칠 때 화면에 글자가 그대로 보이지 않는지 확인');
 
+  // 7-3) 외부 폰트/CSS 주소 없음, 폰트 선언과 대체 글꼴
+  add('CSS url() / @import 0건 (외부 폰트·CDN 없음)', !/url\s*\(/i.test(body) && !/@import/i.test(body), '', '폰트나 이미지를 인터넷에서 불러오는 코드가 없는지 확인');
+  add('폰트 선언: Hakgyoansim 이름 + local() + sans-serif 대체', /Hakgyoansim Geurimilgi OTF R/.test(body) && /local\(/.test(body) && /const FONT_STACK = [^;]*sans-serif'\s*;/.test(body), '', '내 PC 에 설치된 폰트를 쓰고, 없으면 기본 글꼴로 대체되는지 확인');
+
+  // 7-4) 위치: 오른쪽 하단 고정 (왼쪽 지정 없음)
+  add('아이콘 위치: right 16px / bottom 16px', /setProperty\('right',\s*'16px',\s*'important'\)/.test(body) && /setProperty\('bottom',\s*'16px',\s*'important'\)/.test(body) && !/setProperty\('left'/.test(body), '', '아이콘이 오른쪽 하단에 고정되는지 확인');
+  add('패널은 오른쪽 정렬(right: 0) + 화면 안 최대 너비', /\.panel \{[^']*right: 0;/.test(body) && /max-width: calc\(100vw/.test(body), '', '패널이 오른쪽 밖으로 잘리지 않는지 확인');
+
+  // 7-5) 클립보드: 읽기 호출은 딱 1곳, 그 함수는 버튼 클릭에서만 연결, 쓰기 기능 없음
+  const codeOnly = stripStringsAndComments(body);
+  const readCalls = (codeOnly.match(/clipboard\.readText\s*\(/g) || []).length;
+  const pasteRefs = (codeOnly.match(/\bpasteFromClipboard\b/g) || []).length;
+  add('클립보드 읽기 호출 1곳뿐 (+ 클릭 때만 연결)', readCalls === 1 && pasteRefs === 2 && /clipBtn\.addEventListener\('click',\s*pasteFromClipboard\)/.test(body), 'readText 호출 ' + readCalls + '곳, 함수 참조 ' + pasteRefs + '곳', '페이지가 열릴 때 몰래 클립보드를 읽지 않고, 버튼을 눌렀을 때만 읽는지 확인');
+  add('클립보드 쓰기 기능 0건', !/clipboard\.(writeText|write)\b/.test(body), '', '클립보드에 무언가를 써 넣는 기능이 없는지 확인');
+  add('테마 설정을 GM_setValue 로 저장', /GM_setValue\(KEY_THEME,/.test(body), '', '선택한 라이트/다크 설정이 저장되는지 확인');
+
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
   const missing = [];

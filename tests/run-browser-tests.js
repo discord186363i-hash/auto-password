@@ -32,7 +32,7 @@ const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms
 // ---------- 페이지 열기 도우미 ----------
 // 가짜 사이트를 열고(GM 모킹 + userscript 주입), 로그/요청/알림창 기록을 함께 돌려줍니다.
 async function openPage(browser, opts) {
-  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: opts.viewport || { width: 1280, height: 720 } });
   const page = await ctx.newPage();
   const rec = { logs: [], errors: [], requests: [], dialogs: [], ctx: ctx, page: page };
   page.on('console', function (m) { rec.logs.push(m.text()); });
@@ -56,6 +56,15 @@ async function openPage(browser, opts) {
   if (opts.inject !== false) {
     // 패널은 "닫힌" Shadow DOM 이라 밖에서 못 들여다봅니다. 테스트에서만 attachShadow 를 가로채 root 를 보관합니다.
     await page.addInitScript({ content: '(function(){var o=Element.prototype.attachShadow;window.__shadows=[];Element.prototype.attachShadow=function(i){var r=o.call(this,i);window.__shadows.push(r);return r;};})();' });
+    // 클립보드 모킹: navigator.clipboard.readText 를 가짜로 바꿔, 읽은 횟수를 세고 성공/빈값/거부/미지원 상황을 흉내냅니다.
+    if (opts.clip) {
+      await page.addInitScript({ content: '(function(){window.__clip=' + JSON.stringify({ mode: opts.clip.mode, text: opts.clip.text || '', calls: 0 }) + ';' +
+        'var api={readText:function(){window.__clip.calls++;var m=window.__clip.mode;' +
+        'if(m==="reject"){return Promise.reject(new DOMException("denied","NotAllowedError"));}' +
+        'if(m==="empty"){return Promise.resolve("");}' +
+        'return Promise.resolve(window.__clip.text);}};' +
+        'Object.defineProperty(navigator,"clipboard",{configurable:true,get:function(){return window.__clip.mode==="missing"?undefined:api;}});})();' });
+    }
     await page.addInitScript({ content: buildMock(opts.store || {}) });
     // 템퍼몽키 @run-at document-idle 처럼, 문서가 준비된 뒤 스크립트를 실행합니다.
     await page.addInitScript({ content: '(function(){var run=function(){\n' + SRC + '\n};if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",run);}else{run();}})();' });
@@ -299,13 +308,14 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   }
 
   // ============ 패널(🔑) UI 테스트 ============
-  await test('(UI) 🔑 아이콘: 왼쪽 하단 16px 고정, 평소 작고 반투명 → 마우스 올리면 선명', async function () {
+  await test('(UI) 🔑 아이콘: 오른쪽 하단(right 16px / bottom 16px) 고정, 평소 작고 반투명 → 마우스 올리면 선명', async function () {
     const r = await openPage(browser, { store: {} });
     await r.goto(url('kio.ac', 'kio'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
-    const h = await r.page.evaluate(function () { var e = document.querySelector('[data-autofill-host]'); var b = e.getBoundingClientRect(); return { left: b.left, bottomGap: window.innerHeight - b.bottom, pos: getComputedStyle(e).position }; });
+    const h = await r.page.evaluate(function () { var e = document.querySelector('[data-autofill-host]'); var b = e.getBoundingClientRect(); var cs = getComputedStyle(e); return { rightGap: window.innerWidth - b.right, bottomGap: window.innerHeight - b.bottom, pos: cs.position, right: cs.right, bottom: cs.bottom, left: e.style.left }; });
     eq(h.pos, 'fixed', '위치 방식');
-    eq(h.left, 16, '왼쪽 간격');
+    eq(h.right, '16px', 'right 값'); eq(h.bottom, '16px', 'bottom 값'); eq(h.left, '', 'left 가 지정되어 있음');
+    assert(Math.abs(h.rightGap - 16) <= 1, '오른쪽 간격: ' + h.rightGap);
     assert(Math.abs(h.bottomGap - 16) <= 1, '아래쪽 간격: ' + h.bottomGap);
     eq(await ui.text(r, '.fab'), '🔑', '아이콘 모양');
     const box = await ui.rect(r, '.fab');
@@ -315,11 +325,27 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await r.page.mouse.move(box.x + box.w / 2, box.y + box.h / 2);
     await sleep(450);
     eq(await ui.css(r, '.fab', 'opacity'), '1', '마우스를 올렸을 때 선명해지지 않음');
-    await r.page.mouse.move(600, 100);
+    await r.page.mouse.move(100, 100);
     await sleep(450);
     eq(await ui.css(r, '.fab', 'opacity'), '0.45', '마우스를 치우면 다시 투명해져야 함');
     assertClean(r); await r.ctx.close();
   });
+
+  for (const vp of [{ width: 1280, height: 720 }, { width: 320, height: 560 }]) {
+    await test('(UI) 패널은 오른쪽 정렬 + 위로 펼쳐지고 화면 밖으로 잘리지 않음 (화면 너비 ' + vp.width + 'px)', async function () {
+      const r = await openPage(browser, { store: {}, viewport: vp });
+      await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+      await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+      await ui.click(r, '.fab');
+      const f = await ui.rect(r, '.fab'), p = await ui.rect(r, '.panel');
+      assert(Math.abs((p.x + p.w) - (f.x + f.w)) <= 1, '패널의 오른쪽 끝이 아이콘과 맞지 않음');
+      assert(p.y + p.h <= f.y + 1, '패널이 아이콘 위쪽으로 펼쳐지지 않음');
+      assert(p.x >= 0 && p.x + p.w <= vp.width, '패널이 화면 가로 밖으로 잘림: x=' + p.x + ' w=' + p.w);
+      assert(p.y >= 0, '패널이 화면 위로 잘림');
+      eq(await ui.css(r, '.panel', 'right'), '0px', '패널 right 값');
+      assertClean(r); await r.ctx.close();
+    });
+  }
 
   await test('(UI) 사이트 CSS 가 모든 요소를 숨기려 해도(!important) 아이콘·패널은 영향 없음 (Shadow DOM 분리)', async function () {
     const r = await openPage(browser, { store: {} });
@@ -331,7 +357,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assert((await ui.css(r, '.fab', 'fontSize')) !== '40px', '사이트 CSS 가 아이콘 글꼴을 바꿈');
     await ui.click(r, '.fab');
     eq(await ui.css(r, '.panel', 'display'), 'block', '패널이 열리지 않음');
-    eq(await ui.css(r, '.panel', 'width'), '290px', '패널 크기가 사이트 CSS 에 영향받음');
+    eq(await ui.css(r, '.panel', 'width'), '300px', '패널 크기가 사이트 CSS 에 영향받음');
     assertClean(r); await r.ctx.close();
   });
 
@@ -421,7 +447,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     assert((await ui.text(r, '.blist')).indexOf('없어요') !== -1, '빈 목록 안내가 없음');
     await ui.type(r, '.b-name', 'A비번'); await ui.type(r, '.b-secret', DUMMY); await ui.click(r, '.b-add');
     await ui.type(r, '.b-secret', DUMMY2); await ui.click(r, '.b-add'); // 별명 비움 → 자동 이름
-    const names = await ui.texts(r, '.pick');
+    const names = await ui.texts(r, '.blist .pick');
     eq(JSON.stringify(names), JSON.stringify(['A비번', '비번2']), '버튼 이름');
     const shown = await ui.all(r);
     assert(shown.indexOf(DUMMY) === -1 && shown.indexOf(DUMMY2) === -1, '화면에 비밀번호가 노출됨');
@@ -431,8 +457,8 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await ui.type(r, '.b-name', '빈값'); await ui.click(r, '.b-add');
     eq((await ui.gm(r, 'autofill_saved_list')).length, 2, '비밀번호가 빈 항목이 추가됨');
     assert((await ui.text(r, '.status')).indexOf('입력해 주세요') !== -1, '거부 안내가 없음');
-    await ui.click(r, '.blist .btn', 0); // 첫 항목 삭제
-    eq(JSON.stringify(await ui.texts(r, '.pick')), JSON.stringify(['비번2']), '삭제 후 목록');
+    await ui.click(r, '.blist .del', 0); // 첫 항목 삭제
+    eq(JSON.stringify(await ui.texts(r, '.blist .pick')), JSON.stringify(['비번2']), '삭제 후 목록');
     eq((await ui.gm(r, 'autofill_saved_list')).length, 1, '삭제 후 저장 개수');
     assertClean(r); await r.ctx.close();
   });
@@ -445,8 +471,8 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       await sleep(600);
       eq(await val(r), '', '클릭 전에 자동으로 입력됨(자동 입력 OFF 인데)');
       await ui.click(r, '.fab');
-      await ui.click(r, '.pick', 1);   // "기본비번2"
-      await ui.click(r, '.pick', 1);   // 연타
+      await ui.click(r, '.blist .pick', 1);   // "기본비번2"
+      await ui.click(r, '.blist .pick', 1);   // 연타
       await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
       await sleep(1800);
       const st = await t(r);
@@ -465,7 +491,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       await r.goto(url(s.host, s.fx, 'delay=300'));
       await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && e.getClientRects().length > 0; }, null, { timeout: 5000 });
       await ui.click(r, '.fab');
-      await ui.click(r, '.pick', 0);
+      await ui.click(r, '.blist .pick', 0);
       await sleep(1500);
       eq(await r.page.$eval('#pw', function (e) { return getComputedStyle(e).borderTopColor; }), GREEN, '초록 테두리가 없음');
       eq(await val(r), '', '테스트 모드인데 입력됨');
@@ -479,7 +505,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     const r = await openPage(browser, { store: listStore() });
     await r.goto(url('kio.ac', 'kio', 'delay=20000'));
     await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
-    await ui.click(r, '.fab'); await ui.click(r, '.pick', 0);
+    await ui.click(r, '.fab'); await ui.click(r, '.blist .pick', 0);
     await sleep(500);
     assert((await ui.text(r, '.status')).indexOf('찾지 못') !== -1, '안내 문구가 없음');
     eq((await t(r)).submits, 0, '제출됨');
@@ -494,6 +520,220 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
     await ui.click(r, '.fab');
     await r.page.evaluate(function () { var e = window.__shadows[0].querySelector('.a-pw'); ['keydown', 'keypress', 'keyup'].forEach(function (t) { e.dispatchEvent(new KeyboardEvent(t, { key: 'a', bubbles: true, composed: true })); }); });
     eq(await r.page.evaluate(function () { return window.__keys; }), 0, '패널의 키 입력이 사이트로 전달됨');
+    assertClean(r); await r.ctx.close();
+  });
+
+  // ============ 👁️ 보기/숨기기 ============
+  await test('(UI) 👁️ 보기/숨기기: 평소 ••••••, 클릭 시 실제 비밀번호 표시 ↔ 다시 가림 (자동 입력·제출 안 됨), 패널을 닫으면 다시 가림', async function () {
+    const r = await openPage(browser, { store: listStore({ 'autofill_password:kio.ac': DUMMY }) });
+    await r.goto(url('kio.ac', 'kio', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab');
+    const MASK = '••••••';
+    eq(JSON.stringify(await ui.texts(r, '.a-secret')), JSON.stringify([MASK]), '구역 A 처음에는 가려져 있어야 함');
+    eq(JSON.stringify(await ui.texts(r, '.blist .secret-line')), JSON.stringify([MASK, MASK]), '구역 B 처음에는 가려져 있어야 함');
+    let all = await ui.all(r);
+    assert(all.indexOf(DUMMY) === -1 && all.indexOf(DUMMY2) === -1, '처음부터 비밀번호가 화면에 보임');
+    await ui.click(r, '.b-eye', 1);
+    eq(JSON.stringify(await ui.texts(r, '.blist .secret-line')), JSON.stringify([MASK, DUMMY2]), '두 번째 항목만 보여야 함');
+    await ui.click(r, '.b-eye', 1);
+    eq(JSON.stringify(await ui.texts(r, '.blist .secret-line')), JSON.stringify([MASK, MASK]), '다시 가려지지 않음');
+    await ui.click(r, '.a-eye');
+    eq(JSON.stringify(await ui.texts(r, '.a-secret')), JSON.stringify([DUMMY]), '구역 A 비밀번호가 보이지 않음');
+    await ui.click(r, '.a-eye');
+    eq(JSON.stringify(await ui.texts(r, '.a-secret')), JSON.stringify([MASK]), '구역 A 다시 가려지지 않음');
+    await ui.click(r, '.b-eye', 0); await ui.click(r, '.a-eye');   // 둘 다 펼친 채로 닫기
+    await ui.click(r, '.close'); await ui.click(r, '.fab');
+    all = await ui.all(r);
+    assert(all.indexOf(DUMMY) === -1 && all.indexOf(DUMMY2) === -1, '패널을 닫았다 열었는데 비밀번호가 계속 보임');
+    const st = await t(r);
+    await sleep(800);
+    eq(await val(r), '', '👁️ 를 눌렀는데 입력창에 입력됨');
+    eq(st.submits, 0, '👁️ 를 눌렀는데 제출됨'); eq((await t(r)).submits, 0, '👁️ 를 눌렀는데 제출됨(지연)');
+    eq(st.input, 0, '👁️ 를 눌렀는데 입력 이벤트 발생');
+    assertClean(r); await r.ctx.close();
+  });
+
+  await test('(UI) 삭제 버튼을 눌러도 입력/제출은 실행되지 않음 (이벤트 번짐 없음)', async function () {
+    const r = await openPage(browser, { store: listStore() });
+    await r.goto(url('kio.ac', 'kio', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab');
+    await ui.click(r, '.blist .del', 0);
+    await sleep(1200);
+    eq((await ui.gm(r, 'autofill_saved_list')).length, 1, '삭제 안 됨');
+    eq(await val(r), '', '삭제를 눌렀는데 입력됨');
+    eq((await t(r)).submits, 0, '삭제를 눌렀는데 제출됨');
+    assertClean(r); await r.ctx.close();
+  });
+
+  // ============ 구역 A 원클릭 ============
+  for (const s of SITES) {
+    await test('(UI) 구역 A: [▶ 저장된 비밀번호로 입력] 클릭 → 즉시 입력 + 확인 클릭 1회 (자동 입력 OFF 상태에서도): ' + s.host, async function () {
+      const st0 = { autofill_dry_run: false, autofill_auto_on: false }; st0[pwKey(s.host)] = DUMMY;
+      const r = await openPage(browser, { store: st0 });
+      await r.goto(url(s.host, s.fx, 'delay=300'));
+      await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+      await sleep(600);
+      eq(await val(r), '', '클릭 전에 입력됨');
+      await ui.click(r, '.fab');
+      await ui.click(r, '.a-run'); await ui.click(r, '.a-run');   // 연타해도 1회
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+      await sleep(1800);
+      const st = await t(r);
+      eq(await val(r), DUMMY, '입력되지 않음'); eq(st.accepted, DUMMY, '프레임워크가 값을 인정하지 않음');
+      eq(st.submits, 1, '확인 클릭이 1회가 아님'); eq(st.wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(UI) 구역 A 원클릭: 테스트 모드 ON 이면 초록 테두리만 / 저장된 비밀번호가 없으면 안내만', async function () {
+    const st0 = { autofill_dry_run: true, autofill_auto_on: false }; st0[pwKey('workupload.com')] = DUMMY;
+    const r = await openPage(browser, { store: st0 });
+    await r.goto(url('workupload.com', 'workupload', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab'); await ui.click(r, '.a-run');
+    await sleep(1200);
+    eq(await r.page.$eval('#pw', function (e) { return getComputedStyle(e).borderTopColor; }), GREEN, '초록 테두리가 없음');
+    eq(await val(r), '', '테스트 모드인데 입력됨'); eq((await t(r)).submits, 0, '테스트 모드인데 제출됨');
+    await ui.click(r, '.a-clear'); await ui.click(r, '.a-run');
+    assert((await ui.text(r, '.status')).indexOf('아직 없어요') !== -1, '저장 없음 안내가 없음');
+    assertClean(r); await r.ctx.close();
+  });
+
+  // ============ 클립보드 ============
+  const CLIP_RAW = '  \n\t DUMMY_TEST_PW_CLIP \r\n  ';
+  for (const s of SITES) {
+    await test('(UI) 클립보드 바로 입력: 클릭 때만 읽고, 앞뒤 공백/줄바꿈 제거 후 즉시 입력 + 확인 1회: ' + s.host, async function () {
+      const r = await openPage(browser, { store: { autofill_dry_run: false, autofill_auto_on: false }, clip: { mode: 'text', text: CLIP_RAW } });
+      await r.goto(url(s.host, s.fx, 'delay=300'));
+      await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+      await sleep(800);
+      eq(await r.page.evaluate(function () { return window.__clip.calls; }), 0, '페이지를 열었을 뿐인데 클립보드를 읽음');
+      eq(await val(r), '', '클릭 전에 입력됨');
+      await ui.click(r, '.fab'); await ui.click(r, '.clip'); await ui.click(r, '.clip');
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+      await sleep(1800);
+      const st = await t(r);
+      eq(await val(r), 'DUMMY_TEST_PW_CLIP', '공백이 제거된 값이 입력되지 않음');
+      eq(st.submits, 1, '확인 클릭이 1회가 아님'); eq(st.wrong, 0, '잘못된 버튼 클릭');
+      assert((await r.page.evaluate(function () { return window.__clip.calls; })) >= 1, '클릭했는데 클립보드를 읽지 않음');
+      assert((await ui.all(r)).indexOf('DUMMY_TEST_PW_CLIP') === -1, '패널에 클립보드 내용이 보임');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  for (const c of [
+    { name: '비어 있음', clip: { mode: 'empty' }, msg: '비어 있거나' },
+    { name: '공백만 있음', clip: { mode: 'text', text: ' \n\t  ' }, msg: '비어 있거나' },
+    { name: '권한 거부(NotAllowedError)', clip: { mode: 'reject' }, msg: '접근 권한' },
+    { name: '브라우저가 지원하지 않음', clip: { mode: 'missing' }, msg: '쓸 수 없어요' },
+    { name: '너무 긴 글', clip: { mode: 'text', text: 'x'.repeat(500) }, msg: '너무 길어요' }
+  ]) {
+    await test('(UI) 클립보드 오류 처리 - ' + c.name + ': 멈추지 않고 한국어 안내, 입력/제출 없음', async function () {
+      const r = await openPage(browser, { store: { autofill_dry_run: false, autofill_auto_on: false }, clip: c.clip });
+      await r.goto(url('kio.ac', 'kio', 'delay=300'));
+      await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+      await ui.click(r, '.fab'); await ui.click(r, '.clip');
+      await sleep(900);
+      assert((await ui.text(r, '.status')).indexOf(c.msg) !== -1, '안내 문구가 없음: ' + (await ui.text(r, '.status')));
+      eq(await val(r), '', '입력됨'); eq((await t(r)).submits, 0, '제출됨');
+      // 오류 뒤에도 패널은 계속 동작해야 함
+      await ui.click(r, '.fab'); eq(await ui.css(r, '.panel', 'display'), 'none', '오류 뒤 패널이 먹통');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(UI) 클립보드 + 테스트 모드 ON: 초록 테두리만 (입력/제출 없음)', async function () {
+    const r = await openPage(browser, { store: { autofill_dry_run: true }, clip: { mode: 'text', text: 'DUMMY_TEST_PW_CLIP' } });
+    await r.goto(url('kio.ac', 'kio', 'delay=300'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && e.getClientRects().length > 0; }, null, { timeout: 5000 });
+    await ui.click(r, '.fab'); await ui.click(r, '.clip');
+    await sleep(1200);
+    eq(await r.page.$eval('#pw', function (e) { return getComputedStyle(e).borderTopColor; }), GREEN, '초록 테두리가 없음');
+    eq(await val(r), '', '테스트 모드인데 입력됨'); eq((await t(r)).submits, 0, '테스트 모드인데 제출됨');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(UI) 자동 입력이 동작하는 동안에도 클립보드는 읽지 않음', async function () {
+    const r = await openPage(browser, { store: normalFor('kio.ac'), clip: { mode: 'text', text: 'DUMMY_TEST_PW_CLIP' } });
+    await r.goto(url('kio.ac', 'kio'));
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 5000 });
+    await sleep(1500);
+    eq(await r.page.evaluate(function () { return window.__clip.calls; }), 0, '자동 입력 중 클립보드를 읽음');
+    eq(await val(r), DUMMY, '자동 입력 실패');
+    assertClean(r); await r.ctx.close();
+  });
+
+  // ============ 테마 ============
+  const CONTRAST = function () {
+    function lum(c) { var m = c.match(/[\d.]+/g).map(Number).slice(0, 3).map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; }
+    var root = window.__shadows[0]; var out = {};
+    [['panel', '.panel', '.panel'], ['status', '.status', '.status'], ['pick', '.a-run', '.a-run'], ['btn', '.a-save', '.a-save'], ['clip', '.clip', '.clip'], ['hint', '.hint', '.panel'], ['secret-line', '.secret-line', '.panel'], ['theme', '.theme', '.theme'], ['input', '.a-pw', '.a-pw'], ['h4', 'h4', '.panel']].forEach(function (p) {
+      var fg = lum(getComputedStyle(root.querySelector(p[1])).color), bg = lum(getComputedStyle(root.querySelector(p[2])).backgroundColor);
+      var hi = Math.max(fg, bg), lo = Math.min(fg, bg); out[p[0]] = (hi + 0.05) / (lo + 0.05);
+    });
+    return out;
+  };
+  await test('(UI) 테마: 기본 라이트 → ☀️/🌙 버튼으로 다크 전환·저장·유지, 두 모드 모두 글자 대비 4.5:1 이상', async function () {
+    const r = await openPage(browser, { store: listStore() });
+    await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    eq(await r.page.evaluate(function () { return window.__shadows[0].querySelector('.wrap').getAttribute('data-theme'); }), 'light', '기본 테마');
+    eq(await ui.text(r, '.theme'), '☀️ 라이트', '라이트 버튼 글자');
+    eq(await ui.css(r, '.panel', 'backgroundColor'), 'rgb(255, 255, 255)', '라이트 배경색');
+    const light = await r.page.evaluate(CONTRAST);
+    Object.keys(light).forEach(function (k) { assert(light[k] >= 4.5, '라이트 모드 대비 부족: ' + k + ' ' + light[k].toFixed(2)); });
+    await ui.click(r, '.theme');
+    eq(await ui.text(r, '.theme'), '🌙 다크', '다크 버튼 글자');
+    eq(await ui.css(r, '.panel', 'backgroundColor'), 'rgb(29, 31, 36)', '다크 배경색');
+    eq(await ui.gm(r, 'autofill_theme'), 'dark', '다크 설정이 저장되지 않음');
+    const dark = await r.page.evaluate(CONTRAST);
+    Object.keys(dark).forEach(function (k) { assert(dark[k] >= 4.5, '다크 모드 대비 부족: ' + k + ' ' + dark[k].toFixed(2)); });
+    // 새로고침해도 유지
+    await r.page.reload({ waitUntil: 'domcontentloaded' });
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    eq(await ui.text(r, '.theme'), '🌙 다크', '새로고침 후 테마가 유지되지 않음');
+    eq(await ui.css(r, '.panel', 'backgroundColor'), 'rgb(29, 31, 36)', '새로고침 후 배경색');
+    await ui.click(r, '.theme');
+    eq(await ui.gm(r, 'autofill_theme'), 'light', '라이트로 되돌린 설정이 저장되지 않음');
+    eq(await ui.css(r, '.panel', 'backgroundColor'), 'rgb(255, 255, 255)', '라이트 복귀 배경색');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(UI) 테마: 저장된 다크 설정은 다른 대상 사이트에서도 적용 (GM 저장소는 사이트 공통)', async function () {
+    for (const s of SITES) {
+      const r = await openPage(browser, { store: { autofill_theme: 'dark' } });
+      await r.goto(url(s.host, s.fx, 'delay=20000'));
+      await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+      eq(await ui.text(r, '.theme'), '🌙 다크', s.host + ' 에서 다크가 적용되지 않음');
+      await r.ctx.close();
+    }
+  });
+
+  // ============ 폰트 ============
+  await test('(UI) 폰트: @font-face(local, url 없음)가 문서·Shadow DOM 양쪽에 있고, font-family 에 Hakgyoansim + sans-serif 대체가 있음', async function () {
+    const r = await openPage(browser, { store: {} });
+    await r.goto(url('kio.ac', 'kio', 'delay=20000'));
+    await r.page.waitForSelector('[data-autofill-host]', { state: 'attached' });
+    await ui.click(r, '.fab');
+    const info = await r.page.evaluate(function () {
+      var docStyle = document.getElementById('autofill-font-face');
+      var shadowCss = window.__shadows[0].querySelector('style').textContent;
+      var fams = []; document.fonts.forEach(function (f) { fams.push(f.family); });
+      var panel = window.__shadows[0].querySelector('.panel'), fab = window.__shadows[0].querySelector('.fab');
+      var b = panel.getBoundingClientRect();
+      return { docCss: docStyle ? docStyle.textContent : null, shadowCss: shadowCss, fams: fams, family: getComputedStyle(panel).fontFamily, inputFamily: getComputedStyle(window.__shadows[0].querySelector('.a-pw')).fontFamily, buttonFamily: getComputedStyle(window.__shadows[0].querySelector('.clip')).fontFamily, panelW: b.width, panelH: b.height, bodyFamily: getComputedStyle(document.body).fontFamily };
+    });
+    assert(info.docCss && info.docCss.indexOf('@font-face') !== -1, '문서에 @font-face 가 없음');
+    assert(info.shadowCss.indexOf('@font-face') !== -1, 'Shadow DOM 에 @font-face 가 없음');
+    [info.docCss, info.shadowCss].forEach(function (css) {
+      assert(css.indexOf('local("Hakgyoansim Geurimilgi OTF R")') !== -1 && css.indexOf('local("학교안심 그림일기 OTF R")') !== -1 && css.indexOf('local("학교안심 그림일기")') !== -1 && css.indexOf('local("HakgyoansimGeurimilgiOTF")') !== -1, '폰트 이름 후보가 빠짐');
+      assert(!/url\s*\(/.test(css) && css.indexOf('@import') === -1, '외부 폰트 주소가 있음');
+    });
+    assert(info.fams.some(function (f) { return f.indexOf('Hakgyoansim Geurimilgi OTF R') !== -1; }), 'document.fonts 에 폰트가 등록되지 않음: ' + info.fams.join('|'));
+    [info.family, info.inputFamily, info.buttonFamily].forEach(function (f) {
+      assert(f.indexOf('Hakgyoansim Geurimilgi OTF R') !== -1 && /sans-serif\s*$/.test(f), 'font-family 가 이상함: ' + f);
+    });
+    assert(info.panelW > 200 && info.panelH > 100, '폰트가 없을 때 패널이 깨짐(크기 ' + info.panelW + 'x' + info.panelH + ')');
+    assert(info.bodyFamily.indexOf('Hakgyoansim') === -1, '사이트 본문 글꼴이 바뀜');
     assertClean(r); await r.ctx.close();
   });
 
