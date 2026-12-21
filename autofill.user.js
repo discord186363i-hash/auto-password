@@ -47,10 +47,12 @@
   //  - watchLimitMs   : 입력창이 나타나기를 기다리는 최대 시간(ms). 사용자가 버튼을 눌러야 창이 뜨는 사이트는 길게 잡음
   //  - openSelectors / openText: 비밀번호 창을 "열어 주는" 버튼(선택자 / 버튼 글자). 링크를 열어도 창이 안 뜨고 버튼을 눌러야 뜨는 사이트용
   //                     (자동 실행이 ON 일 때만 자동으로 눌러 줍니다. 다운로드를 시작하는 버튼은 절대 넣지 않습니다)
+  //  - settleMs       : 페이지가 뜬 뒤 이 시간(ms)이 지나야 "자동" 입력을 시작함. 서버가 만든 화면을 브라우저가 다시 붙이는(hydration) 사이트에서
+  //                     너무 일찍 넣은 값이 지워지는 것을 막기 위함 (직접 클릭에는 적용 안 함)
   //  - seqGraceMs     : 순차 입력에서 제출 뒤 입력창이 사라졌을 때, "성공"으로 확정하기 전에 다시 나타나는지 기다리는 시간(ms).
   //                     (transfer.it 은 비밀번호를 검사하는 동안 팝업을 잠깐 숨겼다가, 틀리면 에러와 함께 다시 보여 주기 때문)
   const SITE_RULES = {
-    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
+    'kio.ac': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[data-submit="true"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, settleMs: 0, seqGraceMs: 3000 },
     // transfer.it: "Download all" 을 누르면 뜨는 팝업의 입력창(name="msg-dialog-input")과 확인(OK) 버튼.
     // ⚠ 팝업의 눈 모양(비밀번호 보기) 아이콘을 누르면 입력창이 type="password" → type="text" 로 바뀌므로, type 이 아니라 name 으로 먼저 찾습니다.
     // 업로드 화면에 숨어 있는 "Set password" 입력창은 이름이 달라서 일부러 제외됩니다.
@@ -70,18 +72,29 @@
       openText: ['View content', '내용물 보기'],
       allowNewPassword: true,
       watchLimitMs: 600000,
+      settleMs: 0,
       seqGraceMs: 8000
     },
-    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, seqGraceMs: 3000 },
-    // mypikpak 은 비밀번호 칸이 일반 글자 칸(type="text")이라서 placeholder 글자로 찾습니다.
+    'workupload.com': { inputSelectors: ['input[type="password"]'], submitSelectors: ['button[type="submit"]'], submitText: [], openSelectors: [], openText: [], allowNewPassword: false, watchLimitMs: 60000, settleMs: 0, seqGraceMs: 3000 },
+    // mypikpak: 비밀번호 칸이 일반 글자 칸(type="text")이고, 화면 언어(한국어/영어/일본어/중국어...)에 따라 안내 글자가 달라집니다.
+    // 그래서 글자(placeholder)가 아니라 언어와 무관한 구조로 먼저 찾습니다.
+    //  - 입력창: ".passcode-input" 안의 칸 / 4~10자 제한(minlength=4, maxlength=10)이 있는 글자 칸
+    //  - 확인 버튼: 클래스 "pp-primary-button" (쿠키 허용 같은 다른 파란 버튼에는 없음)
+    // 마지막의 영어 placeholder 와 버튼 글자는 구조가 바뀌었을 때를 위한 대비책입니다.
     'mypikpak.com': {
-      inputSelectors: ['input[type="password"]', 'input[type="text"][placeholder*="password" i]'],
-      submitSelectors: [],
-      submitText: ['View File(s)'],
+      inputSelectors: [
+        'input[type="password"]',
+        '.passcode-input input.el-input__inner',
+        'input[type="text"][minlength="4"][maxlength="10"]',
+        'input[type="text"][placeholder*="password" i]'
+      ],
+      submitSelectors: ['.need-passcode button.pp-primary-button', 'button.pp-primary-button'],
+      submitText: ['View File(s)', '파일 보기'],
       openSelectors: [],
       openText: [],
       allowNewPassword: false,
       watchLimitMs: 60000,
+      settleMs: 3500,
       seqGraceMs: 3000
     }
   };
@@ -105,7 +118,7 @@
   const OPEN_KEY_PREFIX = 'autofill_open:'; // 창 열기 버튼을 몇 번 눌렀는지 sessionStorage 에 기록하는 이름표 (뒤에 현재 주소가 붙음)
   const OPEN_RETRY_MS = 6000;            // 창 열기 버튼을 눌렀는데 창이 안 뜨면, 이 시간(6초) 뒤에 딱 한 번만 다시 누름 (최대 2번)
   const MANUAL_POLL_MS = 150;            // 기다리는 동안 다시 찾는 간격
-  const SUBMIT_MAX_TRIES = 5;            // 제출 버튼이 비활성일 때 다시 확인하는 최대 횟수
+  const SUBMIT_MAX_TRIES = 12;           // 제출 버튼이 비활성일 때 값을 다시 넣고 확인하는 최대 횟수 (12번 × 0.3초 = 약 3.6초)
   const SEQ_KEY_PREFIX = 'autofill_seq:'; // 순차 자동 입력 진행 상황을 기록하는 sessionStorage 이름표 (뒤에 현재 주소가 붙음)
   const SEQ_WAIT_MS = 1400;              // 한 번 입력·제출한 뒤 결과를 기다리는 시간(1.4초) — 입력창이 사라졌는지 확인
   const SEQ_POLL_MS = 250;               // 입력창이 사라진 뒤 "다시 나타나는지" 확인하는 간격(0.25초)
@@ -544,9 +557,14 @@
   }
 
   // 입력해 둔 입력창이 그 사이 사라졌다면(사이트가 창을 다시 그림 = 재마운트) 새로 생긴 입력창을 찾아 같은 값을 다시 넣습니다.
+  // 입력창은 그대로인데 값만 지워졌다면(화면 다시 붙이기) 값을 다시 넣습니다.
   // 새 입력창이 없으면 null (창이 닫혔거나 성공했다는 뜻)
   function resolveLiveInput(el, value) {
-    if (el.isConnected) { return el; }
+    if (el.isConnected) {
+      // 값이 지워졌거나 바뀌었으면 다시 넣습니다.
+      if (el.value !== value) { fillInput(el, value); }
+      return el;
+    }
     // 새 입력창을 찾아서 같은 값을 다시 넣습니다.
     const again = findPasswordInput(true);
     if (!again) { return null; }
@@ -557,7 +575,8 @@
   // 제출 버튼을 누릅니다. 버튼이 아직 비활성이면 잠시 후 다시 확인합니다. (최대 5번)
   // 버튼을 못 찾으면 Enter 키 이벤트와 form 제출을 대신 시도합니다.
   // onDone(true/false) 를 주면 "제출했는지" 결과를 알려 줍니다. (순차 자동 입력이 다음 단계로 넘어갈 때 사용)
-  function trySubmit(input, attempt, onDone) {
+  // secret 을 주면, 버튼이 비활성인 동안 그 값을 입력창에 다시 넣어 줍니다. (값이 지워진 경우 대비)
+  function trySubmit(input, attempt, onDone, secret) {
     // 결과를 알려 주는 도우미 (콜백이 있을 때만 호출)
     const report = function (ok) { if (onDone) { onDone(ok); } };
     // 제출하기 전에 입력창이 사라졌다면(창이 닫힘/다시 그려짐) 제출하지 않고 결과만 알립니다.
@@ -594,7 +613,9 @@
     // 버튼이 아직 눌릴 수 없는 상태(회색)라면 조금 기다렸다가 다시 확인합니다.
     if (button.disabled || button.getAttribute('aria-disabled') === 'true') {
       if (attempt < SUBMIT_MAX_TRIES) {
-        setTimeout(function () { trySubmit(input, attempt + 1, onDone); }, SUBMIT_DELAY_MS);
+        // 값이 화면 다시 그리기로 지워졌거나, 사이트가 아직 입력 이벤트를 받을 준비가 안 됐을 수 있으니 같은 값을 다시 넣어 줍니다.
+        if (secret !== undefined && input.isConnected) { fillInput(input, secret); }
+        setTimeout(function () { trySubmit(input, attempt + 1, onDone, secret); }, SUBMIT_DELAY_MS);
       } else {
         log('제출 버튼이 계속 비활성이라 누르지 않았습니다.');
         setStatus('확인 버튼이 비활성이라 누르지 못했어요.');
@@ -666,7 +687,7 @@
           if (!submitted) { log('제출하지 못해 순차 입력을 멈춥니다.'); return; }
           // 제출 결과를 잠시 기다렸다가 확인합니다.
           setTimeout(function () { afterWait(i); }, SEQ_WAIT_MS);
-        });
+        }, list[i].secret);
       }, SUBMIT_DELAY_MS);
     }
 
@@ -847,7 +868,13 @@
   function scanAndHandle() {
     if (autoDone) { return; }
     const target = findPasswordInput(false);
-    if (target) { handleAutoTarget(target); return; }
+    if (target) {
+      // 서버가 만든 화면을 브라우저가 다시 붙이는 사이트(mypikpak)는, 페이지가 뜬 뒤 정해진 시간이 지나야 "자동" 입력을 시작합니다.
+      // (테스트 모드는 입력하지 않으므로 기다리지 않음) 기다리는 동안에도 감시는 계속되어 시간이 되면 자동으로 이어집니다.
+      if (!isDryRun() && performance.now() < currentRule().settleMs) { return; }
+      handleAutoTarget(target);
+      return;
+    }
     // (maybeAutoOpen 은 조건이 맞지 않으면 아무것도 하지 않고 바로 돌아옵니다)
     // 입력창이 아직 없으면, 창을 열어 주는 버튼이 있는 사이트(transfer.it)에서는 자동으로 열어 줍니다.
     maybeAutoOpen();
@@ -967,7 +994,7 @@
     setTimeout(function () {
       // 그 사이 창이 다시 그려졌다면 새 입력창에 다시 넣고 제출합니다.
       const live = resolveLiveInput(el, secret);
-      if (live) { trySubmit(live, 1); } else { log('입력창이 사라져 제출을 건너뜁니다.'); }
+      if (live) { trySubmit(live, 1, null, secret); } else { log('입력창이 사라져 제출을 건너뜁니다.'); }
     }, SUBMIT_DELAY_MS);
     // 제출 재시도가 끝날 즈음 다시 누를 수 있게 풀어 줍니다.
     setTimeout(function () { manualBusy = false; }, SUBMIT_DELAY_MS * (SUBMIT_MAX_TRIES + 2));

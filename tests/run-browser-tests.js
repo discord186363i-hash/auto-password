@@ -256,7 +256,7 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
   await test('(추가) 다른 사이트용으로 저장된 비밀번호는 사용하지 않음 (mypikpak 에 kio.ac 비밀번호만 저장)', async function () {
     const r = await openPage(browser, { store: normalFor('kio.ac') });
     await r.goto(url('mypikpak.com', 'mypikpak'));
-    await sleep(2000);
+    await sleep(5500);   // (mypikpak 은 자동 입력을 페이지가 뜬 뒤 3.5초 지나서 시작합니다)
     eq(await val(r), '', '다른 사이트 비밀번호가 입력됨');
     eq((await t(r)).submits, 0, '제출됨');
     assert(r.logs.some(function (l) { return l.indexOf('저장된 비밀번호가 없습니다') !== -1; }), '안내 로그 없음');
@@ -1443,6 +1443,89 @@ const val = function (rec, sel) { return rec.page.$eval(sel || '#pw', function (
       });
     }
   }
+
+  // ============ 팍팍(mypikpak): 화면 언어와 무관한 탐색 + 서버 렌더링 후 화면 다시 붙이기(hydration) 대응 ============
+  // (실제 원인: 한국어 화면에서 안내 글자가 "비밀번호를 입력해주세요" 인데 영어 글자("password")로만 찾았고, 일찍 넣은 값이 화면 다시 붙이기로 지워짐)
+  const PLANGS = [{ k: 'ko', n: '한국어' }, { k: 'ja', n: '일본어' }, { k: 'zh', n: '중국어' }, { k: 'en', n: '영어' }];
+  const pwaitInput = function (r) { return r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && !e.disabled && e.getClientRects().length > 0; }, null, { timeout: 8000 }); };
+  for (const l of PLANGS) {
+    await test('(팍팍) 선택 입력 클릭 [' + l.n + ' 화면]: 입력창·확인 버튼을 찾아 입력+제출 1회, "찾지 못했어요" 없음, 쿠키/로그인 버튼은 누르지 않음', async function () {
+      const r = await openPage(browser, { store: listStore() });
+      await r.goto(url('mypikpak.com', 'mypikpak', 'lang=' + l.k));
+      await pwaitInput(r);
+      await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
+      await sleep(1200);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '입력·제출 결과');
+      assert((await ui.text(r, '.status')).indexOf('찾지 못') === -1, '"찾지 못했어요" 안내가 뜸');
+      eq((await t(r)).wrong, 0, '쿠키/로그인 등 잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  for (const l of PLANGS) {
+    await test('(팍팍) 클립보드 바로 입력 [' + l.n + ' 화면]: 공백 제거 후 입력+제출 1회', async function () {
+      const r = await openPage(browser, { store: { autofill_dry_run: false, autofill_auto_on: false }, clip: { mode: 'text', text: '  DUMMY_TEST_PW_CLIP \n' } });
+      await r.goto(url('mypikpak.com', 'mypikpak', 'lang=' + l.k));
+      await pwaitInput(r);
+      await ui.click(r, '.fab'); await ui.click(r, '.clip');
+      await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 8000 });
+      await sleep(1000);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify(['DUMMY_TEST_PW_CLIP']), '입력·제출 결과');
+      eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  for (const l of PLANGS) {
+    await test('(팍팍) 순차 자동 입력 [' + l.n + ' 화면]: 1번(틀림) → 입력창이 남아 2번(맞음) → 입력창이 사라지면 성공 중단', async function () {
+      const r = await openPage(browser, { store: seqStore('mypikpak.com') });
+      await r.goto(url('mypikpak.com', 'mypikpak', 'lang=' + l.k + '&ok=' + DUMMY2));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 20000 });
+      await sleep(3500);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '시도 순서/횟수');
+      eq(await r.page.$('#pw'), null, '성공했는데 입력창이 남아 있음'); eq((await t(r)).wrong, 0, '잘못된 버튼 클릭');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(팍팍) 자동 입력은 페이지가 뜬 뒤 3.5초가 지나서 시작 (그 전에는 입력하지 않음)', async function () {
+    const r = await openPage(browser, { store: seqStore('mypikpak.com') });
+    await r.goto(url('mypikpak.com', 'mypikpak', 'lang=ko&ok=' + DUMMY));
+    await pwaitInput(r);
+    await sleep(1200);
+    eq((await fxLog(r)).length, 0, '너무 일찍 입력됨'); eq(await r.page.evaluate(function () { return document.getElementById('pw').value; }), '', '너무 일찍 값이 들어감');
+    await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 1; }, null, { timeout: 10000 });
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY]), '입력·제출 결과');
+    assertClean(r); await r.ctx.close();
+  });
+  for (const hy of [2500, 5000]) {
+    await test('(팍팍) 화면 다시 붙이기(hydration, ' + (hy / 1000) + '초 뒤)로 값이 지워져도 자동 입력이 값을 다시 넣어 확인 버튼을 켜고 정확한 값으로 제출', async function () {
+      const r = await openPage(browser, { store: seqStore('mypikpak.com') });
+      await r.goto(url('mypikpak.com', 'mypikpak', 'lang=ko&hydrate=' + hy + '&ok=' + DUMMY2));
+      await r.page.waitForFunction(function () { return JSON.parse(sessionStorage.getItem('__fx_submits') || '[]').length >= 2; }, null, { timeout: 25000 });
+      await sleep(3500);
+      eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY, DUMMY2]), '제출 순간의 값이 올바르지 않음(빈 값이 제출됨)');
+      eq(await r.page.evaluate(function () { return window.__t.hydrated === true; }), true, '화면 다시 붙이기가 일어나지 않음(테스트 장치 점검)');
+      assertClean(r); await r.ctx.close();
+    });
+  }
+  await test('(팍팍) 직접 클릭이 화면 다시 붙이기 전(1초)에 일어나도: 지워진 값을 다시 넣고 확인 버튼이 켜진 뒤 제출', async function () {
+    const r = await openPage(browser, { store: listStore() });
+    await r.goto(url('mypikpak.com', 'mypikpak', 'lang=ko&hydrate=2500'));
+    await pwaitInput(r);
+    await ui.click(r, '.fab'); await ui.click(r, '.list-sel .pick', 1);
+    await r.page.waitForFunction(function () { return window.__t.submits >= 1; }, null, { timeout: 10000 });
+    await sleep(800);
+    eq(JSON.stringify(await fxLog(r)), JSON.stringify([DUMMY2]), '제출 순간의 값');
+    assertClean(r); await r.ctx.close();
+  });
+  await test('(팍팍) 테스트 모드: 한국어 화면에서도 입력창에 초록 테두리만 (기다리지 않고 바로, 입력·제출 없음)', async function () {
+    const r = await openPage(browser, { store: seqStore('mypikpak.com', { autofill_dry_run: true }) });
+    await r.goto(url('mypikpak.com', 'mypikpak', 'lang=ko'));
+    await r.page.waitForFunction(function () { var e = document.getElementById('pw'); return e && getComputedStyle(e).borderTopColor === 'rgb(0, 200, 83)'; }, null, { timeout: 3000 });
+    await sleep(1500);
+    eq(await r.page.evaluate(function () { return document.getElementById('pw').value; }), '', '테스트 모드인데 입력됨'); eq((await t(r)).submits, 0, '제출됨');
+    assert(r.logs.some(function (l) { return l.indexOf('1번 → 2번 → 3번') !== -1; }), '예정 순서 로그가 없음');
+    assertClean(r); await r.ctx.close();
+  });
 
   await test('(추가) 템퍼몽키 메뉴 2개: 패널 열기/닫기 + 테스트 모드 전환(패널 스위치와 동기화)', async function () {
     const r = await openPage(browser, { store: {} });

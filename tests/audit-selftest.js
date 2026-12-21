@@ -85,6 +85,12 @@ const mutants = [
   ['자동 열기 횟수 제한 제거', original.replace('if (info.n >= 2 || (info.n === 1 && Date.now() - info.t < OPEN_RETRY_MS)) { return; }', '')],
   ['Download all 버튼도 자동으로 누르도록 추가', original.replace("openSelectors: ['button.js-view-content'],", "openSelectors: ['button.js-view-content', 'button.js-download'],")],
   ['이미 모두 시도했어도 다시 열기', original.replace('if (list.length === 0 || readSeqProgress() >= list.length) { return; }', 'if (list.length === 0) { return; }')],
+  ['팍팍 입력창을 영어 placeholder 로만 찾도록 되돌림', original.replace("        '.passcode-input input.el-input__inner',\n        'input[type=\"text\"][minlength=\"4\"][maxlength=\"10\"]',\n", '')],
+  ['팍팍 확인 버튼을 영어 글자로만 찾도록 되돌림', original.replace("submitSelectors: ['.need-passcode button.pp-primary-button', 'button.pp-primary-button'],", 'submitSelectors: [],')],
+  ['팍팍 안정화 대기 제거', original.replace('settleMs: 3500', 'settleMs: 0')],
+  ['버튼 비활성 재시도에서 값 다시 넣기 제거', original.replace('if (secret !== undefined && input.isConnected) { fillInput(input, secret); }', '')],
+  ['지워진 값 다시 넣기 제거', original.replace('if (el.value !== value) { fillInput(el, value); }', '')],
+  ['재시도 횟수를 3번으로 축소', original.replace('const SUBMIT_MAX_TRIES = 12;', 'const SUBMIT_MAX_TRIES = 3;')],
   ['문법 오류', original + '\nfunction ( {\n']
 ];
 

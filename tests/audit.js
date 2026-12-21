@@ -164,7 +164,7 @@ function runAudit(src, filePath, opts) {
   add('순차 입력: 제출 "전에" 진행 기록(sessionStorage) 저장', /writeSeqProgress\(i \+ 1\);[\s\S]{0,200}fillInput\(el, list\[i\]\.secret\)/.test(body) && /sessionStorage\.setItem\(seqKey\(\)/.test(body), '', '새로고침돼도 같은 번호를 반복하지 않는지 확인');
   const wait = (body.match(/const SEQ_WAIT_MS = (\d+)/) || [])[1];
   add('순차 입력 대기 시간 1.2~1.5초', Number(wait) >= 1200 && Number(wait) <= 1500, wait + 'ms', '제출 뒤 입력창이 사라졌는지 확인하기 전 기다리는 시간');
-  add('비밀번호 입력 호출 3곳뿐 (순차 입력 + 재마운트 보정 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 3, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
+  add('비밀번호 입력 호출 5곳뿐 (순차 입력 + 재마운트/지워짐 보정 + 버튼 비활성 재시도 + 직접 클릭)', (body.match(/(?<!function )fillInput\(/g) || []).length === 5, '', '그 밖의 곳에서 몰래 입력하지 않는지 확인');
 
   // 7-9) 높이 통일: 입력칸과 [추가]/[저장] 버튼이 같은 --control-height + border-box 를 사용
   const cssRule = function (re) { return (body.split('\n').filter(function (l) { return re.test(l); })[0]) || ''; };
@@ -207,6 +207,12 @@ function runAudit(src, filePath, opts) {
   add('자동 열기: 자동 실행 ON 에서만, 목록이 있고 아직 다 시도하지 않았을 때만', /if \(!hasOpenRule\(\) \|\| !isAutoOn\(\)\) \{ return; \}/.test(openFn) && /list\.length === 0 \|\| readSeqProgress\(\) >= list\.length/.test(openFn), '', '자동 실행이 꺼져 있거나 이미 모든 번호를 시도했으면 버튼을 누르지 않는지 확인');
   add('자동 열기: 테스트 모드에서는 누르지 않고 표시만 (click 보다 앞에서 return)', openFn.indexOf('isDryRun()') !== -1 && openFn.indexOf('isDryRun()') < openFn.indexOf('button.click()') && /if \(isDryRun\(\)\) \{[\s\S]*?return;\s*\}/.test(openFn), '', '테스트 모드에서 버튼을 실제로 누르지 않는지 확인');
   add('자동 열기: 같은 주소에서 최대 2번만 (무한 반복 방지)', /info\.n >= 2/.test(openFn) && /OPEN_RETRY_MS/.test(openFn) && /writeOpenInfo\(info\.n \+ 1\)/.test(openFn), '', '창이 안 떠도 같은 버튼을 계속 누르지 않는지 확인');
+
+  // 7-15) 팍팍(mypikpak): 화면 언어와 무관한 선택자 + 화면 다시 붙이기(hydration)로 값이 지워지는 문제 대응
+  const pikRule = (noComments.match(/'mypikpak\.com': \{[\s\S]*?\n    \}/) || [''])[0];
+  add('mypikpak: 입력창/버튼을 언어와 무관한 구조(.passcode-input, minlength/maxlength, pp-primary-button)로 찾음', /'\.passcode-input input\.el-input__inner'/.test(pikRule) && /minlength="4"\]\[maxlength="10"/.test(pikRule) && /button\.pp-primary-button/.test(pikRule), '', '한국어/일본어/중국어 화면에서도 입력창과 확인 버튼을 찾는지 확인');
+  add('자동 입력 안정화 대기(settleMs): mypikpak 3초 이상, 직접 클릭에는 적용 안 함', /settleMs: 3500/.test(pikRule) && /performance\.now\(\) < currentRule\(\)\.settleMs/.test(noComments) && !/function applySelected[\s\S]*?settleMs[\s\S]*?function performManual/.test(noComments), '', '서버가 만든 화면을 다시 붙이기 전에 값을 넣어 지워지는 일이 없는지 확인');
+  add('버튼 비활성 동안 값을 다시 넣으며 충분히 기다림 (재시도 10번 이상)', Number((body.match(/const SUBMIT_MAX_TRIES = (\d+)/) || [])[1]) >= 10 && /if \(secret !== undefined && input\.isConnected\) \{ fillInput\(input, secret\); \}/.test(noComments) && /if \(el\.value !== value\) \{ fillInput\(el, value\); \}/.test(noComments), '', '값이 지워져도 다시 넣어서 확인 버튼이 켜지는지 확인');
 
   // 8) 주석 품질: 모든 함수 선언 앞에 한글 주석
   const lines = src.split('\n');
